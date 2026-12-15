@@ -59,17 +59,39 @@ const SimItems = {
   onHover(m) {
     const sim = App.sim;
     if (!sim || sim.finished || !this.type) { R.preview = this.removing ? null : R.preview; return; }
-    const r = this.rectAt(m), why = this.blocker(sim, r);
+    const r = this.rectAt(m);
+    this.previewRect(r);
+    if (this.type === 'aisle') R.preview.text = R.preview.bad ? R.preview.text : 'ドラッグして一直線に通路を引く';
+  },
+
+  /* 通路はドラッグで一直線に引く（幅は1.2m、長さはドラッグした分） */
+  lineRect(a, b) {
+    const V = App.state.venue, W = CATALOG.aisle.w;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const x0 = U.snap(U.clamp(Math.min(a.x, b.x), 0, V.w)), x1 = U.snap(U.clamp(Math.max(a.x, b.x), 0, V.w));
+      return { x: x0, y: U.snap(U.clamp(a.y - W / 2, 0, V.h - W)), w: Math.max(0.6, x1 - x0), h: W };
+    }
+    const y0 = U.snap(U.clamp(Math.min(a.y, b.y), 0, V.h)), y1 = U.snap(U.clamp(Math.max(a.y, b.y), 0, V.h));
+    return { x: U.snap(U.clamp(a.x - W / 2, 0, V.w - W)), y: y0, w: W, h: Math.max(0.6, y1 - y0) };
+  },
+  previewRect(r) {
+    const why = this.blocker(App.sim, r);
     R.preview = { ...r, bad: !!why, text: why || `${CATALOG[this.type].name.replace(/（.*）/, '')}  ${U.f(r.w)}×${U.f(r.h)}m` };
   },
 
   onClick(m) {
     const sim = App.sim; if (!sim || sim.finished) return;
     if (this.removing) { this.remove(sim, m); return; }
-    const r = this.rectAt(m), why = this.blocker(sim, r);
+    this.placeRect(sim, this.rectAt(m));
+  },
+  placeRect(sim, r) {
+    if (!sim || sim.finished) return;
+    const why = this.blocker(sim, r);
     if (why) { UI.toast(why); return; }
     if (sim.t < sim.haltUntil) { UI.toast('余震のため作業を中断しています'); return; }
-    const mins = this.setupMin(this.type) + (Sim.isDark(sim) && !sim.hasLight ? 2 : 0);
+    const len = Math.max(r.w, r.h);
+    const mins = (this.type === 'aisle' ? Math.max(1, Math.ceil(len / 6)) : this.setupMin(this.type)) + (Sim.isDark(sim) && !sim.hasLight ? 2 : 0);
     let st = null;
     if (sim.staff.length) {
       st = sim.staff.find((s) => !s.task);
@@ -128,8 +150,32 @@ const SimItems = {
     sim.aisles = [...st.filter((i) => i.type === 'aisle' && i.label !== '入口動線'), ...ready.filter((i) => i.type === 'aisle')];
     if (sim.reception) {
       const n = [...st, ...ready].filter((i) => i.type.startsWith('table_') && U.overlapArea(i, sim.reception) > 0.1).length;
-      while (sim.desks.length < n) { sim.desks.push({ busy: null, until: 0 }); Sim.log(sim, `受付の窓口が ${sim.desks.length} か所になりました。`, 'good'); }
+      let added = false;
+      while (sim.desks.length < n) { sim.desks.push({ busy: null, until: 0 }); added = true; Sim.log(sim, `受付の窓口が ${sim.desks.length} か所になりました。`, 'good'); }
+      if (added && App.mode === 'sim') R.fit();
     }
+  },
+
+  /* スタッフが今していること（画面上部のステータス表示用） */
+  staffStatus(sim) {
+    const L = (hh) => (sim.kind === 'chaos' ? Chaos.label(hh) : Sim.hhLabel(hh));
+    const halted = sim.t < sim.haltUntil;
+    const left = (u) => (Number.isFinite(u) ? `あと${Math.max(0, u - sim.t)}分` : '');
+    const list = sim.staff.map((s, i) => {
+      const name = 'スタッフ' + String.fromCharCode(65 + i);
+      const t = s.task;
+      if (!t) return { name, text: halted ? '余震で待機中' : '手が空いています', kind: 'idle' };
+      if (t.kind === 'reception') return { name, text: '受付専任（来た人の受付）', kind: 'rec' };
+      if (t.kind === 'item') return { name, text: `設置中：${CATALOG[t.item.type].name.replace(/（.*）/, '')}（${left(t.item.readyAt)}）`, kind: 'item' };
+      if (t.hh) {
+        const what = sim.kind === 'chaos' ? (t.hh.state === 'waiting' ? '場所へ案内' : t.kind === 'shrink' ? '詰めてもらうお願い' : '移動のお願い') : '区画移動のお願い';
+        return { name, text: `声かけ：${L(t.hh)}に${what}（${left(s.until)}）`, kind: 'talk' };
+      }
+      return { name, text: '作業中', kind: 'item' };
+    });
+    if (!list.length) list.push({ name: '管理者', text: '声かけスタッフなし（運営体制で増やせます）', kind: 'idle' });
+    if (sim.kind !== 'chaos' && sim.desks) sim.desks.forEach((d, k) => list.push({ name: `受付窓口${k + 1}`, text: d.busy ? `受付中：${L(d.busy)}（${left(d.until)}）` : halted ? '余震で停止中' : sim.queue.length ? '次の人を呼んでいます' : '空いています', kind: d.busy ? 'rec' : 'idle', desk: true }));
+    return list;
   },
 
   /* 避難者先着：受付を設置すると、スタッフ1人が受付専任になり、以後に来た人は全員入口の外に並ぶ */

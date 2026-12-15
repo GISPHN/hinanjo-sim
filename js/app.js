@@ -381,7 +381,7 @@ const UI = {
   renderItemBox() {
     const host = this.right.querySelector('#itemBox'); if (!host) return;
     host.innerHTML = `<details class="itembox" ${SimItems.open ? 'open' : ''}><summary>🧰 備品・エリアを置く（運営中）</summary>
-      <p class="hint">選んで床をクリックすると、スタッフが数分かけて設置します。R で向きを変更、Esc でやめる。</p>
+      <p class="hint">選んで床をクリックすると、スタッフが数分かけて設置します（通路はドラッグで一直線に引けます）。R で向きを変更、Esc でやめる。各スタッフの作業は平面図の上に表示されます。</p>
       <div class="palette palmini">${SimItems.LIST.map((id) => { const c = CATALOG[id]; return `<button class="pal" data-sp="${id}" title="${U.esc(SimItems.EFFECT[id] || c.note || c.name)}"><canvas width="28" height="28" data-icon="${id}"></canvas><span>${U.esc(c.name.replace(/（.*）/, ''))}<small>${U.f(c.w, 1)}×${U.f(c.h, 1)}m・${SimItems.setupMin(id)}分</small></span></button>`; }).join('')}</div>
       <div class="row"><button class="btn" id="spRot">⟳ 向き</button><button class="btn" id="spDel">🗑 撤去</button><button class="btn" id="spOff">✕ やめる</button></div></details>`;
     host.querySelector('details').addEventListener('toggle', (e) => { SimItems.open = e.target.open; });
@@ -397,11 +397,18 @@ const UI = {
     host.querySelectorAll('[data-sp]').forEach((b) => b.classList.toggle('active', b.dataset.sp === SimItems.type));
     const d = host.querySelector('#spDel'); if (d) d.classList.toggle('active', SimItems.removing);
     if (App.sim && App.sim.finished) host.style.display = 'none';
-    this.status(SimItems.type ? `${CATALOG[SimItems.type].name}：床をクリックして設置（R で向き、Esc でやめる）` : SimItems.removing ? '撤去する備品をクリック' : '');
+    this.status(SimItems.type === 'aisle' ? '通路：床をドラッグすると一直線に引けます（Esc でやめる）' : SimItems.type ? `${CATALOG[SimItems.type].name}：床をクリックして設置（R で向き、Esc でやめる）` : SimItems.removing ? '撤去する備品をクリック' : '');
   },
   badgeKey() { return `<div class="badgekey">${Object.entries(R.BADGE).map(([t, ch]) => `<span><i style="background:${HH_TYPES[t].color}">${ch}</i>${HH_TYPES[t].short}</span>`).join('')}<span class="small">人にカーソルを重ねると詳しく表示</span></div>`; },
 
-  setHTML(el, html) { if (el && el.__h !== html) { el.innerHTML = html; el.__h = html; return true; } return false; },
+  setHTML(el, html) {
+    if (!el || el.__h === html) return false;
+    const sc = el.querySelector('.cards'), top = sc ? sc.scrollTop : 0; // 一覧のスクロール位置を保つ
+    el.innerHTML = html; el.__h = html;
+    const sc2 = el.querySelector('.cards'); if (sc2 && top) sc2.scrollTop = top;
+    return true;
+  },
+  waitHead(list, label) { return `<h3>${label}：<b>${list.length}世帯・${U.sum(list, (h) => h.persons)}人</b></h3>`; },
   drawLegendIcons(root) { root.querySelectorAll('canvas[data-lg]').forEach((c) => { if (c.__d) return; c.__d = 1; const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; R.sprite(ctx, c.dataset.lg, 9, 10, 2, c.dataset.c); }); },
 
   updateChaos(full) {
@@ -468,9 +475,9 @@ const UI = {
       const db = this.right.querySelector('#chDesel'); if (db) db.onclick = () => { Chaos.selected = null; R.preview = null; this.updateSim(true); R.draw(); };
     }
     const wl = sim.hhs.filter((h) => h.state === 'waiting');
-    if (this.setHTML(this.right.querySelector('#chWait'), wl.length && !sim.finished ? `<h3>入口で待っている世帯（クリックで選択）</h3><div class="cards">${wl.slice(0, 24).map((h) => `<button class="hhcard ${h.id === Chaos.selected ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>` : '')) {
+    if (this.setHTML(this.right.querySelector('#chWait'), wl.length && !sim.finished ? `${this.waitHead(wl, '入口で待っている世帯')}<p class="hint small">クリックで選択（一覧はスクロールできます）</p><div class="cards scroll">${wl.map((h) => `<button class="hhcard ${h.id === Chaos.selected ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>` : '')) {
       this.drawLegendIcons(this.right);
-      this.right.querySelectorAll('#chWait .hhcard').forEach((b) => b.onclick = () => { Chaos.selected = b.dataset.h; Chaos.tool = 'select'; this.updateSim(true); R.draw(); });
+      this.right.querySelectorAll('#chWait .hhcard').forEach((b) => b.onclick = () => { Chaos.selected = b.dataset.h; Chaos.tool = 'select'; SimItems.clear(); this.updateSim(); R.draw(); });
     }
     Sim.chart(this.right.querySelector('#simChart'), sim.series);
     this.setHTML(this.right.querySelector('#simLog'), sim.log.slice(0, 40).map((l) => `<li class="${l.kind}"><b>${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(l.t % 60).padStart(2, '0')}</b> ${U.esc(l.msg)}</li>`).join(''));
@@ -533,10 +540,10 @@ const UI = {
         wc.querySelector('#desel').onclick = () => { Sim.selectedHH = null; this.updateSim(true); R.draw(); };
       }
     } else if (sim.waitAssign.length && (!App.state.simOpt.autoAssign)) {
-      if (this.setHTML(wc, `<h3>案内を待っている世帯（クリック→区画をクリック）</h3><div class="cards">${sim.waitAssign.slice(0, 24).map((h) => `<button class="hhcard ${h.id === Sim.selectedHH ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>
+      if (this.setHTML(wc, `${this.waitHead(sim.waitAssign, '案内を待っている世帯')}<p class="hint small">クリック→区画をクリック（一覧はスクロールできます）${sim.queue.length ? `／受付の順番待ち ${sim.queue.length}世帯・${U.sum(sim.queue, (h) => h.persons)}人` : ''}</p><div class="cards scroll">${sim.waitAssign.map((h) => `<button class="hhcard ${h.id === Sim.selectedHH ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>
         ${Sim.selectedHH ? '<div class="row"><button class="btn" id="ovA">通路で受入</button><button class="btn" id="ovR">他の避難所へ</button></div>' : ''}`)) {
         this.drawLegendIcons(wc);
-        wc.querySelectorAll('.hhcard').forEach((b) => b.onclick = () => { Sim.selectedHH = Sim.selectedHH === b.dataset.h ? null : b.dataset.h; this.updateSim(true); R.draw(); });
+        wc.querySelectorAll('.hhcard').forEach((b) => b.onclick = () => { Sim.selectedHH = Sim.selectedHH === b.dataset.h ? null : b.dataset.h; SimItems.clear(); this.updateSim(); R.draw(); });
         const sel = sim.hhs.find((h) => h.id === Sim.selectedHH);
         if (sel && wc.querySelector('#ovA')) { wc.querySelector('#ovA').onclick = () => { Sim.overflow(sim, sel, 'aisle'); Sim.selectedHH = null; this.updateSim(true); }; wc.querySelector('#ovR').onclick = () => { Sim.overflow(sim, sel, 'redirect'); Sim.selectedHH = null; this.updateSim(true); }; }
       }
@@ -631,6 +638,7 @@ const Editor = {
     this.lastPos = p;
     const m = R.toM(p.px, p.py);
     if (App.mode === 'sim') {
+      if (App.sim && SimItems.type === 'aisle' && !App.sim.finished) { this.drag = { mode: 'simAisle', start: m, moved: false }; return; }
       if (App.sim && SimItems.active() && !App.sim.finished) { SimItems.onClick(m); if (this.lastPos) SimItems.onHover(m); R.draw(); return; }
       if (App.sim && App.sim.kind === 'chaos' && Chaos.tool === 'reserve' && !App.sim.finished) { this.drag = { mode: 'simReserve', start: { x: U.snap(m.x), y: U.snap(m.y) } }; return; }
       Sim.onClick(m); return;
@@ -700,6 +708,10 @@ const Editor = {
       it.y = U.snap(U.clamp(d.orig.y + m.y - d.start.y, -it.h / 2, V.h - it.h / 2)); d.moved = true;
     } else if (d.mode === 'resize' && it) {
       it.w = Math.max(0.3, U.snap(d.orig.w + m.x - d.start.x)); it.h = Math.max(0.3, U.snap(d.orig.h + m.y - d.start.y));
+    } else if (d.mode === 'simAisle') {
+      if (Math.hypot(m.x - d.start.x, m.y - d.start.y) > 0.4) d.moved = true;
+      SimItems.previewRect(d.moved ? SimItems.lineRect(d.start, m) : SimItems.rectAt(d.start));
+      Tip.hide();
     } else if (d.mode === 'draw' || d.mode === 'simReserve') {
       const a = d.start, b = { x: U.snap(U.clamp(m.x, 0, V.w)), y: U.snap(U.clamp(m.y, 0, V.h)) };
       R.preview = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
@@ -708,6 +720,10 @@ const Editor = {
   },
   up() {
     const d = this.drag; this.drag = null; if (!d) return;
+    if (d.mode === 'simAisle') {
+      const r = d.moved && R.preview ? { x: R.preview.x, y: R.preview.y, w: R.preview.w, h: R.preview.h } : SimItems.rectAt(d.start);
+      SimItems.placeRect(App.sim, r); R.preview = null; R.draw(); return;
+    }
     if (d.mode === 'simReserve') { Chaos.addReserve(R.preview); R.preview = null; R.draw(); UI.updateSim(true); return; }
     if (d.mode === 'draw' && R.preview) {
       const r = R.preview; R.preview = null;

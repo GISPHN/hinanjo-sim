@@ -303,7 +303,7 @@ const Sim = {
 
   /* ループ */
   start() {
-    if (!App.sim) { const s = this.model().create(App.state); if (s.error) { UI.toast(s.error, 4000); return; } App.sim = s; App.simResult = null; }
+    if (!App.sim) { const s = this.model().create(App.state); if (s.error) { UI.toast(s.error, 4000); return; } App.sim = s; App.simResult = null; R.fit(); }
     if (App.sim.finished) return;
     this.running = true; this.last = performance.now(); this.acc = 0;
     cancelAnimationFrame(this.raf); this.raf = requestAnimationFrame((n) => this.loop(n));
@@ -312,7 +312,7 @@ const Sim = {
   /* 避難者先着モードは Chaos が担当 */
   model(sim) { return (sim ? sim.kind === 'chaos' : App.state.simOpt.scenario === 'evacueesFirst') ? Chaos : this; },
   pause() { this.running = false; UI.updateSim(true); },
-  reset() { this.running = false; cancelAnimationFrame(this.raf); App.sim = null; App.simResult = null; this.selectedHH = null; Chaos.selected = null; SimItems.clear(); R.preview = null; R.draw(); UI.updateSim(true); },
+  reset() { this.running = false; cancelAnimationFrame(this.raf); App.sim = null; App.simResult = null; this.selectedHH = null; Chaos.selected = null; SimItems.clear(); R.preview = null; if (App.mode === 'sim') R.fit(); R.draw(); UI.updateSim(true); },
   stepOnce() { if (!App.sim) { const s = this.model().create(App.state); if (s.error) { UI.toast(s.error, 4000); return; } App.sim = s; } const M = this.model(App.sim); for (let i = 0; i < 5; i++) M.stepMinute(App.sim); M.moveAgents(App.sim, 999); this.afterStep(); },
   loop(now) {
     const sim = App.sim; if (!sim || !this.running) return;

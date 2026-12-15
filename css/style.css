@@ -221,3 +221,6 @@ body.standalone { background: #eee; overflow: auto; display: block; height: auto
 .itembox .palette.palmini .pal small { display: block; font-size: 10px; }
 .badgekey { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; font-size: 11px; }
 .badgekey i { display: inline-block; min-width: 14px; text-align: center; font-style: normal; color: #fff1e8; border: 1px solid #1a1c2c; margin-right: 2px; }
+
+/* 待っている世帯の一覧：高さを抑えてスクロール */
+.cards.scroll { max-height: 190px; overflow-y: auto; padding-right: 2px; border: 2px solid #1a1c2c; background: rgba(0,0,0,0.15); }

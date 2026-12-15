@@ -160,10 +160,43 @@ const R = {
     const ex = { top: 0, bottom: 0, left: 0, right: 0 };
     const me = App.mode === 'sim' ? mainEntrance(App.state) : null;
     if (me) ex[me.side] = QUEUE_MARGIN;
+    // スタッフの状況表示のぶん、上に余白（px）をとる
+    const hud = App.mode === 'sim' ? this.hudHeight() : 0;
     const W = V.w + ex.left + ex.right, H = V.h + ex.top + ex.bottom;
-    this.scale = Math.max(2, Math.min((this.cw - pad * 2) / W, (this.ch - pad * 2) / H));
+    this.scale = Math.max(2, Math.min((this.cw - pad * 2) / W, (this.ch - pad * 2 - hud) / H));
     this.ox = Math.round((this.cw - W * this.scale) / 2 + ex.left * this.scale);
-    this.oy = Math.round((this.ch - H * this.scale) / 2 + ex.top * this.scale);
+    this.oy = Math.round(hud + (this.ch - hud - H * this.scale) / 2 + ex.top * this.scale);
+  },
+  /* ---- スタッフの状況（体育館の上の余白に表示） ---- */
+  HUD_CHIP: 270, HUD_ROW: 20,
+  hudCount() {
+    const o = App.state.simOpt, sim = App.sim;
+    const staff = sim ? Math.max(1, sim.staff.length) : Math.max(1, o.scenario === 'evacueesFirst' ? Math.max(1, o.staff | 0) : o.staff | 0);
+    const desks = sim && sim.desks && sim.kind !== 'chaos' ? sim.desks.length : o.scenario === 'evacueesFirst' ? 0 : Math.max(1, o.desks | 0);
+    return staff + desks;
+  },
+  hudHeight() {
+    const per = Math.max(1, Math.floor((this.cw - 16) / this.HUD_CHIP));
+    return 40 + Math.ceil(this.hudCount() / per) * this.HUD_ROW + 6;
+  },
+  drawHud(v, sim) {
+    const ctx = v.ctx, list = SimItems.staffStatus(sim);
+    ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    const per = Math.max(1, Math.floor((v.w - 16) / this.HUD_CHIP));
+    const cw = Math.floor((v.w - 16) / per) - 6;
+    const col = { idle: '#00e436', talk: '#ffec27', item: '#29adff', rec: '#ffa300' };
+    list.forEach((it, i) => {
+      const x = 8 + (i % per) * (cw + 6), y = 40 + Math.floor(i / per) * this.HUD_ROW;
+      ctx.fillStyle = 'rgba(26,28,44,0.88)'; ctx.fillRect(x, y, cw, this.HUD_ROW - 3);
+      ctx.fillStyle = col[it.kind] || '#c2c3c7'; ctx.fillRect(x + 4, y + 5, 7, 7);
+      ctx.font = `12px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = it.desk ? '#c2c3c7' : '#fff1e8'; ctx.fillText(it.name, x + 15, y + 9);
+      const nx = x + 15 + ctx.measureText(it.name).width + 6;
+      let t = it.text; const maxW = cw - (nx - x) - 4;
+      while (t.length > 2 && ctx.measureText(t).width > maxW) t = t.slice(0, -1);
+      if (t !== it.text) t = t.slice(0, -1) + '…';
+      ctx.fillStyle = col[it.kind] || '#c2c3c7'; ctx.fillText(t, nx, y + 9);
+    });
   },
   toM(px, py) { return { x: (px - this.ox) / this.scale, y: (py - this.oy) / this.scale }; },
 
@@ -178,6 +211,7 @@ const R = {
     const chaos = App.mode === 'sim' && (App.sim ? App.sim.kind === 'chaos' : App.state.simOpt.scenario === 'evacueesFirst');
     this.render(v, { ui: true, sim: App.mode === 'sim' && App.sim, hideLayout: chaos });
     if (sim && Sim.isDark(sim)) this.darkness(v, sim);
+    if (sim) this.drawHud(v, sim);
   },
   /* 停電：画面を暗くし、投光器の周りだけ明るくする */
   darkness(v, sim) {
