@@ -224,3 +224,7 @@ body.standalone { background: #eee; overflow: auto; display: block; height: auto
 
 /* 待っている世帯の一覧：高さを抑えてスクロール */
 .cards.scroll { max-height: 190px; overflow-y: auto; padding-right: 2px; border: 2px solid #1a1c2c; background: rgba(0,0,0,0.15); }
+
+/* 居住区画プリセット */
+.palette.units { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.palette.units .pal small { display: block; font-size: 10px; }

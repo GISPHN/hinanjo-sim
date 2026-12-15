@@ -67,6 +67,40 @@ function randomOutlets(state, rnd = Math.random) {
   }
   return out;
 }
+/* 屋外スペース（体育館のまわり、m）。トイレ・ゴミ置き場・テントなどを置ける */
+function outdoorM(state = App.state) { const v = state.venue.outdoor; return U.clamp(Number.isFinite(v) ? v : 3, 0, 15); }
+/* 物を置ける範囲（体育館＋屋外）におさめる */
+function clampToSite(r, state = App.state) {
+  const V = state.venue, o = outdoorM(state);
+  return { ...r, x: U.snap(U.clamp(r.x, -o, V.w + o - r.w)), y: U.snap(U.clamp(r.y, -o, V.h + o - r.h)) };
+}
+function isOutdoor(r, state = App.state) { const V = state.venue; return r.x + r.w <= 0.01 || r.y + r.h <= 0.01 || r.x >= V.w - 0.01 || r.y >= V.h - 0.01; }
+
+/* 電源タップがつながっているコンセント（指定がなければ届く範囲でいちばん近いもの） */
+function stripOutlet(state, it, outlets) {
+  const list = outlets || state.outlets || [];
+  const c = U.center(it);
+  const byId = it.props && it.props.from && list.find((o) => o.id === it.props.from);
+  if (byId) return byId;
+  let best = null, bd = CORD_LEN + 0.01;
+  for (const o of list) { if (o.wall === false) continue; const d = Math.hypot(o.x - c.x, o.y - c.y); if (d < bd) { bd = d; best = o; } }
+  return best;
+}
+/* コンセントから CORD_LEN m 以内に中心をおさめる */
+function clampToCord(o, p) {
+  const dx = p.x - o.x, dy = p.y - o.y, d = Math.hypot(dx, dy);
+  return d <= CORD_LEN ? p : { x: o.x + (dx / d) * CORD_LEN, y: o.y + (dy / d) * CORD_LEN };
+}
+/* 居住区画プリセットの寸法（区画最適化と同じ奥行・面積の考え方） */
+function unitPresetDims(pr, planOpt) {
+  const o = planOpt || PLAN_DEFAULTS, T = HH_TYPES[pr.hh];
+  const area = pr.persons * (o.perPerson || 3.5) * (T.wide ? (o.wideFactor || 1.5) : 1);
+  let d = o.depth || 2.0, w = area / d;
+  if (w > (o.maxUnitW || 4.0)) { d *= 2; w = area / d; }
+  w = Math.ceil(w * 10) / 10;
+  return { w, h: d, area: w * d };
+}
+
 /* 壁のいちばん近い点に吸着（1.5m以内でなければ null） */
 function snapToWall(V, m) {
   const d = { top: Math.abs(m.y), bottom: Math.abs(m.y - V.h), left: Math.abs(m.x), right: Math.abs(m.x - V.w) };
@@ -134,6 +168,7 @@ const Store = {
     st.simOpt.ratio = Object.assign(U.clone(SIM_DEFAULTS.ratio), st.simOpt.ratio || {});
     st.entrances = st.entrances || [];
     st.outlets = st.outlets || [];
+    if (!Number.isFinite(st.venue.outdoor)) st.venue.outdoor = 3;
     return st;
   },
 };
@@ -155,11 +190,13 @@ const R = {
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.cv.width = Math.round(this.cw * this.dpr); this.cv.height = Math.round(this.ch * this.dpr);
     this.cv.style.width = this.cw + 'px'; this.cv.style.height = this.ch + 'px';
-    const V = App.state.venue, pad = 46;
+    const V = App.state.venue, out = outdoorM();
+    // 屋外スペースがあれば、ふつうの余白のかわりに使う（体育館の表示の大きさをほぼ保つ）
+    const pad = out > 0 ? 12 : 46;
+    const ex = { top: out, bottom: out, left: out, right: out };
     // 運営シミュレーション中は、入口の外の列が見えるよう正面入口側に余白をとる
-    const ex = { top: 0, bottom: 0, left: 0, right: 0 };
     const me = App.mode === 'sim' ? mainEntrance(App.state) : null;
-    if (me) ex[me.side] = QUEUE_MARGIN;
+    if (me) ex[me.side] = Math.max(out, QUEUE_MARGIN);
     // スタッフの状況表示のぶん、上に余白（px）をとる
     const hud = App.mode === 'sim' ? this.hudHeight() : 0;
     const W = V.w + ex.left + ex.right, H = V.h + ex.top + ex.bottom;
@@ -240,6 +277,13 @@ const R = {
     ctx.fillStyle = '#5a8f4e'; ctx.fillRect(0, 0, v.w, v.h);
     ctx.fillStyle = '#4f8044';
     for (let gy = 0; gy < v.h; gy += 12) for (let gx = (gy / 12) % 2 ? 6 : 0; gx < v.w; gx += 12) ctx.fillRect(gx, gy, 2, 2);
+    // 屋外スペース（置ける範囲を点線で示す）
+    const out = outdoorM(st);
+    if (out > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.07)'; ctx.fillRect(X(-out), Y(-out), S(V.w + out * 2), S(V.h + out * 2));
+      ctx.strokeStyle = 'rgba(255,241,232,0.45)'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeRect(X(-out) + 0.5, Y(-out) + 0.5, S(V.w + out * 2), S(V.h + out * 2)); ctx.setLineDash([]);
+      if (opts.ui) { ctx.font = `11px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = 'rgba(255,241,232,0.8)'; ctx.fillText(`屋外（${U.f(out, 0)}m）`, X(-out) + 4, Y(V.h + out) - 15); }
+    }
     // 床（体育館の木目）
     ctx.fillStyle = '#e2b47a'; ctx.fillRect(X(0), Y(0), S(V.w), S(V.h));
     ctx.fillStyle = '#d6a468';
@@ -253,6 +297,9 @@ const R = {
     // アイテム
     const items = [...st.items].filter((it) => !opts.hideLayout || itemKind(it) === 'obstacle').sort((a, b) => (CATALOG[a.type]?.layer ?? 4) - (CATALOG[b.type]?.layer ?? 4));
     for (const it of items) this.drawItem(ctx, it, X, Y, S, s, opts);
+    // 電源タップの延長コード（コンセントから線を引く）
+    for (const it of items) if (it.type === 'power_strip') { const o = stripOutlet(st, it); if (o) this.cord(ctx, X(o.x), Y(o.y), X(it.x + it.w / 2), Y(it.y + it.h / 2)); }
+    if (this.cordPreview) { const c = this.cordPreview; this.cord(ctx, X(c.a.x), Y(c.a.y), X(c.b.x), Y(c.b.y), true); ctx.strokeStyle = 'rgba(255,236,39,0.5)'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(X(c.a.x), Y(c.a.y), S(CORD_LEN), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
     // 壁
     const wall = Math.max(4, Math.round(s * 0.25));
     ctx.fillStyle = '#3b2a1e';
@@ -428,6 +475,13 @@ const R = {
     ctx.fillStyle = '#1a1c2c'; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
     ctx.fillStyle = '#29adff'; ctx.fillRect(x, y, w, h);
   },
+  /* 延長コード */
+  cord(ctx, x1, y1, x2, y2, preview) {
+    ctx.save(); ctx.lineCap = 'round';
+    ctx.strokeStyle = '#1a1c2c'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = preview ? '#ffec27' : '#c2c3c7'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.restore();
+  },
   /* 壁のコンセント（白いプレートに差込口2つ） */
   outlet(ctx, x, y, s, glow) {
     const w = Math.max(9, Math.round(s * 0.45)), h = Math.max(11, Math.round(s * 0.55));
@@ -464,11 +518,11 @@ const R = {
   },
   /* 報告書用に平面図を画像化 */
   snapshot(widthPx = 1400, withSim = false) {
-    const V = App.state.venue, pad = 50;
-    const scale = (widthPx - pad * 2) / V.w;
-    const hPx = Math.round(V.h * scale + pad * 2);
+    const V = App.state.venue, out = outdoorM(), pad = out > 0 ? 20 : 50;
+    const scale = (widthPx - pad * 2) / (V.w + out * 2);
+    const hPx = Math.round((V.h + out * 2) * scale + pad * 2);
     const c = document.createElement('canvas'); c.width = widthPx; c.height = hPx;
-    const v = { ctx: c.getContext('2d'), scale, ox: pad, oy: pad, w: widthPx, h: hPx, dpr: 1 };
+    const v = { ctx: c.getContext('2d'), scale, ox: pad + out * scale, oy: pad + out * scale, w: widthPx, h: hPx, dpr: 1 };
     this.render(v, { ui: false, sim: withSim && App.sim, hideLayout: withSim && App.sim && App.sim.kind === 'chaos' });
     return c.toDataURL('image/png');
   },

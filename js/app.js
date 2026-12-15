@@ -80,6 +80,7 @@ const UI = {
         <span></span>
         <label>横幅 m<input data-bind="venue.w" type="number" min="4" max="120" step="0.5"></label>
         <label>奥行 m<input data-bind="venue.h" type="number" min="4" max="120" step="0.5"></label>
+        <label title="体育館のまわりに、トイレ・ゴミ置き場・テントなどを置ける屋外スペースをとります">屋外スペース m<input data-bind="venue.outdoor" type="number" min="0" max="15" step="1"></label>
       </div>
       <div class="step"><span class="num">2</span>入口・固定物を置く</div>
       <div class="tools">
@@ -87,12 +88,15 @@ const UI = {
         <button data-tool="entrance" title="壁をクリックして出入口を追加">🚪 出入口</button>
         <button data-tool="draw:obstacle" title="ドラッグでステージや柱">🧱 固定物</button>
         <button data-tool="draw:aisle" title="ドラッグで通路">🟦 通路</button>
-        <button data-tool="draw:unit" title="ドラッグで居住区画">🟩 居住区画</button>
+        <button data-tool="draw:unit" title="ドラッグで自由な大きさの居住区画（人数はあとで右の欄で指定）">🟩 区画（自由）</button>
         <button data-tool="outlet" title="壁の近くをクリックしてコンセントを追加（もう一度クリックで削除）">🔌 コンセント</button>
       </div>
       <div id="entList"></div>
       <div id="outletRow" class="row small"></div>
-      <div class="step"><span class="num">3</span>備品を置く（実寸）</div>
+      <div class="step"><span class="num">3</span>居住区画を置く（スフィア基準）</div>
+      <p class="hint">世帯を選んで床をクリック。広さは1人 ${U.f(App.state.planOpt.perPerson, 1)}㎡、要介護・車いす・医療機器は ×${U.f(App.state.planOpt.wideFactor, 1)}（②の設定と共通）。R で向きを変更。</p>
+      <div class="palette units">${UNIT_PRESETS.map((pr, i) => { const d = unitPresetDims(pr, App.state.planOpt); return `<button class="pal" data-unit="${i}" title="${U.esc(HH_TYPES[pr.hh].desc || HH_TYPES[pr.hh].name)}"><canvas width="28" height="28" data-hhicon="${pr.hh}"></canvas><span>${pr.label}<small>${pr.persons}人・${U.f(d.w, 1)}×${U.f(d.h, 1)}m（${U.f(d.area / pr.persons, 1)}㎡/人）</small></span></button>`; }).join('')}</div>
+      <div class="step"><span class="num">4</span>備品を置く（実寸）</div>
       <p class="hint">アイコンを選んで床をクリック。Rで回転、Deleteで削除。</p>
       ${Object.entries(cats).map(([cat, list]) => `
         <details ${cat === '寝具' || cat === 'エリア' ? 'open' : ''}><summary>${cat}</summary>
@@ -107,9 +111,11 @@ const UI = {
       else { App.state = stateFromPreset(VENUE_PRESETS.find((p) => p.id === id), App.state); }
       App.selectedId = null; Sim.reset(); this.afterLayoutChange(); this.renderSetup(); R.fit(); R.draw();
     };
-    this.bind(this.left, (path) => { if (path.startsWith('venue.w') || path.startsWith('venue.h')) { R.fit(); } R.draw(); });
+    this.bind(this.left, (path) => { if (path.startsWith('venue.w') || path.startsWith('venue.h') || path === 'venue.outdoor') { R.fit(); } R.draw(); });
     this.left.querySelectorAll('[data-tool]').forEach((b) => b.onclick = () => this.setTool(b.dataset.tool));
     this.left.querySelectorAll('[data-place]').forEach((b) => b.onclick = () => this.setTool('place', b.dataset.place));
+    this.left.querySelectorAll('[data-unit]').forEach((b) => b.onclick = () => { App.unitPreset = UNIT_PRESETS[+b.dataset.unit]; this.setTool('place', 'unit'); });
+    this.left.querySelectorAll('canvas[data-hhicon]').forEach((c) => { const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; ctx.fillStyle = '#1a1c2c'; ctx.fillRect(0, 0, 28, 28); const T = HH_TYPES[c.dataset.hhicon]; ctx.fillStyle = R.alpha(T.color, 0.35); ctx.fillRect(2, 2, 24, 24); R.sprite(ctx, T.sprite, 14, 15, 2, T.color); R.badge(ctx, c.dataset.hhicon, 14, 15, 2); });
     this.left.querySelectorAll('canvas[data-icon]').forEach((c) => this.icon(c, c.dataset.icon));
     this.renderEntrances(); this.renderOutlets(); this.syncTools(); this.renderProps();
   },
@@ -152,14 +158,28 @@ const UI = {
   },
 
   setTool(tool, placeType) {
-    App.tool = tool; App.placeType = placeType || null; R.preview = null;
+    App.tool = tool; App.placeType = placeType || null; R.preview = null; R.cordPreview = null; App.stripFrom = null; App.placeRot = false;
+    if (placeType !== 'unit') App.unitPreset = null;
     this.syncTools();
     const msg = { select: 'えらぶ：ドラッグで移動、右下の□でサイズ変更', entrance: '壁の近くをクリックして出入口を追加', outlet: '壁の近くをクリックしてコンセントを追加（既存のコンセントをクリックすると削除）', place: `${CATALOG[placeType]?.name || ''}：床をクリックして配置（Escで終了）` };
-    this.status(tool.startsWith('draw:') ? 'ドラッグして範囲を描きます（Escで終了）' : msg[tool] || '');
+    this.status(tool.startsWith('draw:') ? 'ドラッグして範囲を描きます（Escで終了）' : placeType === 'power_strip' ? `電源タップ：まず壁のコンセント🔌をクリックし、コードの届く範囲（${CORD_LEN}m）で置き場所をクリック` : placeType === 'unit' && App.unitPreset ? `${App.unitPreset.label}（${App.unitPreset.persons}人）の区画：床をクリックして配置（R で向き、Escで終了）` : msg[tool] || '');
   },
   syncTools() {
     this.left.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === App.tool));
     this.left.querySelectorAll('[data-place]').forEach((b) => b.classList.toggle('active', App.tool === 'place' && b.dataset.place === App.placeType));
+    this.left.querySelectorAll('[data-unit]').forEach((b) => b.classList.toggle('active', App.tool === 'place' && App.placeType === 'unit' && App.unitPreset === UNIT_PRESETS[+b.dataset.unit]));
+  },
+  /* 配置中の物の寸法（区画プリセット・回転を反映） */
+  placeDims() {
+    const c = CATALOG[App.placeType];
+    let w = c.w, h = c.h, props = null;
+    if (App.placeType === 'unit' && App.unitPreset) {
+      const pr = App.unitPreset, d = unitPresetDims(pr, App.state.planOpt);
+      w = d.w; h = d.h;
+      props = { hh: pr.hh, persons: pr.persons, beds: Planner.bedsFor(pr.hh, pr.persons, App.state.planOpt.bedPolicy), partition: !!App.state.planOpt.partition };
+    }
+    if (App.placeRot) [w, h] = [h, w];
+    return { w, h, props };
   },
 
   renderProps() {
@@ -625,7 +645,8 @@ const Editor = {
       }
       const it = App.state.items.find((i) => i.id === App.selectedId);
       if ((e.key === 'Delete' || e.key === 'Backspace') && it) { e.preventDefault(); this.removeSelected(); }
-      if ((e.key === 'r' || e.key === 'R') && it) this.rotate(it);
+      if ((e.key === 'r' || e.key === 'R') && App.tool === 'place') { App.placeRot = !App.placeRot; if (this.lastPos) this.move(this.lastPos); }
+      else if ((e.key === 'r' || e.key === 'R') && it) this.rotate(it);
       if (e.key === 'Escape') { UI.setTool('select'); R.draw(); }
       if (it && e.key.startsWith('Arrow')) { e.preventDefault(); const d = e.shiftKey ? 1 : 0.1; if (e.key === 'ArrowLeft') it.x -= d; if (e.key === 'ArrowRight') it.x += d; if (e.key === 'ArrowUp') it.y -= d; if (e.key === 'ArrowDown') it.y += d; UI.commit(); UI.renderProps(); }
     });
@@ -645,10 +666,25 @@ const Editor = {
     }
     if (App.mode === 'report') return;
     const st = App.state, V = st.venue;
+    if (App.tool === 'place' && App.placeType === 'power_strip') {
+      // 電源タップ：①コンセントをクリック → ②コードの届く範囲で置き場所をクリック
+      if (!App.stripFrom) {
+        const o = (st.outlets || []).find((q) => Math.hypot(q.x - m.x, q.y - m.y) < 0.9);
+        if (!o) { UI.toast((st.outlets || []).length ? 'まず壁のコンセント🔌をクリックしてください' : '先に「🔌 コンセント」で壁にコンセントを置いてください'); return; }
+        App.stripFrom = o.id; UI.status(`コードの届く範囲（${CORD_LEN}m）で置き場所をクリック（Escでやめる）`); this.move(p); return;
+      }
+      const o = st.outlets.find((q) => q.id === App.stripFrom), c = CATALOG.power_strip;
+      const pc = clampToCord(o, m);
+      const it = { id: U.uid('i'), type: 'power_strip', w: App.placeRot ? c.h : c.w, h: App.placeRot ? c.w : c.h, props: { from: o.id } };
+      Object.assign(it, clampToSite({ x: pc.x - it.w / 2, y: pc.y - it.h / 2, w: it.w, h: it.h }));
+      st.items.push(it); App.selectedId = it.id; App.stripFrom = null; R.cordPreview = null; R.preview = null;
+      UI.status(`電源タップ：まず壁のコンセント🔌をクリックし、コードの届く範囲（${CORD_LEN}m）で置き場所をクリック`);
+      UI.commit(); UI.renderProps(); return;
+    }
     if (App.tool === 'place') {
-      const c = CATALOG[App.placeType];
-      const it = { id: U.uid('i'), type: c.id, w: c.w, h: c.h, x: U.snap(U.clamp(m.x - c.w / 2, 0, V.w - c.w)), y: U.snap(U.clamp(m.y - c.h / 2, 0, V.h - c.h)) };
-      if (c.kind === 'unit') it.props = { hh: 'single', persons: 1, beds: 0, partition: false };
+      const c = CATALOG[App.placeType], dm = UI.placeDims();
+      const it = clampToSite({ id: U.uid('i'), type: c.id, w: dm.w, h: dm.h, x: m.x - dm.w / 2, y: m.y - dm.h / 2 });
+      if (c.kind === 'unit') it.props = dm.props || { hh: 'single', persons: 1, beds: 0, partition: false };
       st.items.push(it); App.selectedId = it.id; UI.commit(); UI.renderProps(); return;
     }
     if (App.tool === 'outlet') {
@@ -699,13 +735,20 @@ const Editor = {
       } else Tip.hide();
     } else if (this.drag) Tip.hide();
     if (!this.drag) {
-      if (App.tool === 'place') { const c = CATALOG[App.placeType]; R.preview = { x: U.snap(m.x - c.w / 2), y: U.snap(m.y - c.h / 2), w: c.w, h: c.h }; R.draw(); }
+      if (App.tool === 'place' && App.placeType === 'power_strip') {
+        const o = App.stripFrom && App.state.outlets.find((q) => q.id === App.stripFrom), c = CATALOG.power_strip;
+        const w = App.placeRot ? c.h : c.w, h = App.placeRot ? c.w : c.h;
+        if (o) { const pc = clampToCord(o, m); R.cordPreview = { a: o, b: pc }; R.preview = { x: U.snap(pc.x - w / 2), y: U.snap(pc.y - h / 2), w, h, text: `コード ${U.f(Math.hypot(pc.x - o.x, pc.y - o.y), 1)}m / ${CORD_LEN}m` }; }
+        else { R.cordPreview = null; const near = (App.state.outlets || []).find((q) => Math.hypot(q.x - m.x, q.y - m.y) < 0.9); R.preview = near ? { x: near.x - 0.45, y: near.y - 0.45, w: 0.9, h: 0.9, text: 'このコンセントから延長' } : null; }
+        R.draw();
+      } else if (App.tool === 'place') { const dm = UI.placeDims(); R.preview = { x: U.snap(m.x - dm.w / 2), y: U.snap(m.y - dm.h / 2), w: dm.w, h: dm.h, text: App.unitPreset && App.placeType === 'unit' ? `${App.unitPreset.label} ${App.unitPreset.persons}人  ${U.f(dm.w, 1)}×${U.f(dm.h, 1)}m` : undefined }; R.draw(); }
       return;
     }
     const d = this.drag, it = App.state.items.find((i) => i.id === d.id);
     if (d.mode === 'move' && it) {
-      it.x = U.snap(U.clamp(d.orig.x + m.x - d.start.x, -it.w / 2, V.w - it.w / 2));
-      it.y = U.snap(U.clamp(d.orig.y + m.y - d.start.y, -it.h / 2, V.h - it.h / 2)); d.moved = true;
+      const cr = clampToSite({ x: d.orig.x + m.x - d.start.x, y: d.orig.y + m.y - d.start.y, w: it.w, h: it.h });
+      it.x = cr.x; it.y = cr.y; d.moved = true;
+      if (it.type === 'power_strip') { const o = stripOutlet(App.state, it); if (o) { const pc = clampToCord(o, U.center(it)); it.x = U.snap(pc.x - it.w / 2); it.y = U.snap(pc.y - it.h / 2); R.cordPreview = { a: o, b: pc }; } }
     } else if (d.mode === 'resize' && it) {
       it.w = Math.max(0.3, U.snap(d.orig.w + m.x - d.start.x)); it.h = Math.max(0.3, U.snap(d.orig.h + m.y - d.start.y));
     } else if (d.mode === 'simAisle') {
@@ -713,7 +756,7 @@ const Editor = {
       SimItems.previewRect(d.moved ? SimItems.lineRect(d.start, m) : SimItems.rectAt(d.start));
       Tip.hide();
     } else if (d.mode === 'draw' || d.mode === 'simReserve') {
-      const a = d.start, b = { x: U.snap(U.clamp(m.x, 0, V.w)), y: U.snap(U.clamp(m.y, 0, V.h)) };
+      const o = outdoorM(), a = d.start, b = { x: U.snap(U.clamp(m.x, -o, V.w + o)), y: U.snap(U.clamp(m.y, -o, V.h + o)) };
       R.preview = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
     }
     R.draw();
@@ -735,6 +778,7 @@ const Editor = {
       }
       UI.commit(); UI.renderProps(); return;
     }
+    R.cordPreview = null;
     if (d.mode === 'move' && !d.moved) return;
     UI.commit(); UI.renderProps();
   },

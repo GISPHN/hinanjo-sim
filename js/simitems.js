@@ -37,15 +37,16 @@ const SimItems = {
   rectAt(m) {
     const c = CATALOG[this.type], V = App.state.venue;
     let w = c.w, h = c.h; if (this.rot) [w, h] = [h, w];
-    return { x: U.snap(U.clamp(m.x - w / 2, 0, V.w - w)), y: U.snap(U.clamp(m.y - h / 2, 0, V.h - h)), w, h };
+    return clampToSite({ x: m.x - w / 2, y: m.y - h / 2, w, h }); // 屋外にも置ける
   },
 
   /* 置けない理由（置けるなら null） */
   blocker(sim, r) {
-    if (this.type === 'power_strip' && !(sim.outlets || []).some((q) => q.wall && rectDist(r, q) <= 5)) return '延長コードが届きません（壁のコンセントから5m以内）';
+    if (this.type === 'power_strip' && !(sim.outlets || []).some((q) => q.wall && Math.hypot(q.x - (r.x + r.w / 2), q.y - (r.y + r.h / 2)) <= CORD_LEN)) return `延長コードが届きません（壁のコンセントから${CORD_LEN}m以内）`;
     const fixed = App.state.items.filter((i) => itemKind(i) === 'obstacle');
     if (fixed.some((o) => U.overlap(r, o))) return '固定物と重なっています';
-    if (sim.items.some((it) => U.overlap(r, it))) return 'ほかの備品と重なっています';
+    const isAisle = this.type === 'aisle';
+    if (sim.items.some((it) => U.overlap(r, it) && !(isAisle && it.type === 'aisle'))) return 'ほかの備品と重なっています'; // 通路どうしは重ねて（またいで）引ける
     if (sim.kind === 'chaos') {
       if (sim.hhs.some((h) => (h.spot && ['inside', 'walking'].includes(h.state) && U.overlap(r, h.spot)) || (h.pending && U.overlap(r, h.pending)))) return 'そこには避難者がいます。先に移動をお願いしましょう';
     } else {
@@ -66,14 +67,14 @@ const SimItems = {
 
   /* 通路はドラッグで一直線に引く（幅は1.2m、長さはドラッグした分） */
   lineRect(a, b) {
-    const V = App.state.venue, W = CATALOG.aisle.w;
+    const V = App.state.venue, W = CATALOG.aisle.w, o = outdoorM();
     const dx = b.x - a.x, dy = b.y - a.y;
     if (Math.abs(dx) >= Math.abs(dy)) {
-      const x0 = U.snap(U.clamp(Math.min(a.x, b.x), 0, V.w)), x1 = U.snap(U.clamp(Math.max(a.x, b.x), 0, V.w));
-      return { x: x0, y: U.snap(U.clamp(a.y - W / 2, 0, V.h - W)), w: Math.max(0.6, x1 - x0), h: W };
+      const x0 = U.snap(U.clamp(Math.min(a.x, b.x), -o, V.w + o)), x1 = U.snap(U.clamp(Math.max(a.x, b.x), -o, V.w + o));
+      return { x: x0, y: U.snap(U.clamp(a.y - W / 2, -o, V.h + o - W)), w: Math.max(0.6, x1 - x0), h: W };
     }
-    const y0 = U.snap(U.clamp(Math.min(a.y, b.y), 0, V.h)), y1 = U.snap(U.clamp(Math.max(a.y, b.y), 0, V.h));
-    return { x: U.snap(U.clamp(a.x - W / 2, 0, V.w - W)), y: y0, w: W, h: Math.max(0.6, y1 - y0) };
+    const y0 = U.snap(U.clamp(Math.min(a.y, b.y), -o, V.h + o)), y1 = U.snap(U.clamp(Math.max(a.y, b.y), -o, V.h + o));
+    return { x: U.snap(U.clamp(a.x - W / 2, -o, V.w + o - W)), y: y0, w: W, h: Math.max(0.6, y1 - y0) };
   },
   previewRect(r) {
     const why = this.blocker(App.sim, r);
@@ -196,6 +197,7 @@ const SimItems = {
   draw(ctx, X, Y, S, s, sim) {
     for (const it of sim.items) {
       R.drawItem(ctx, it, X, Y, S, s, { sim: true });
+      if (it.type === 'power_strip') { const o = stripOutlet(App.state, it, (sim.outlets || []).filter((q) => q.wall)); if (o) R.cord(ctx, X(o.x), Y(o.y), X(it.x + it.w / 2), Y(it.y + it.h / 2)); }
       if (!it.ready) {
         const x = X(it.x), y = Y(it.y), w = S(it.w), h = S(it.h);
         ctx.fillStyle = 'rgba(26,28,44,0.45)'; ctx.fillRect(x, y, w, h);

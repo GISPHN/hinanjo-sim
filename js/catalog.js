@@ -81,7 +81,7 @@ const CATALOG = {
   obstacle: { name: '固定物（ステージ・柱など）', cat: '特殊', kind: 'obstacle', w: 2, h: 2, color: '#8a8a8a' },
 };
 (function fillDefaults() {
-  const layer = { aisle: 0, zone: 1, unit: 2, object: 4, obstacle: 5 };
+  const layer = { obstacle: -1, aisle: 0, zone: 1, unit: 2, object: 4 }; // 固定物（ステージなど）はいちばん下：上に物を置ける
   for (const [id, c] of Object.entries(CATALOG)) {
     c.id = id;
     c.layer = c.sheet ? 2 : c.outlineOnly ? 3 : layer[c.kind];
@@ -101,6 +101,21 @@ const HH_TYPES = {
   pet:    { name: 'ペット同伴',   short: 'ペット', persons: 2, color: '#a1887f', priority: 9, far: true, sprite: 'dog', desc: '他の世帯から離し、ペット飼育スペースへ動線を確保。' },
 };
 const GENERAL_TAGS = ['family', 'couple', 'single'];
+/* 電源タップのコードが届く長さ（m） */
+const CORD_LEN = 5;
+/* 居住区画のプリセット（世帯の人数・属性ごと）。面積はスフィア基準 3.5㎡/人、要配慮者は ×wideFactor */
+const UNIT_PRESETS = [
+  { hh: 'single', persons: 1, label: '単身' },
+  { hh: 'couple', persons: 2, label: '2人世帯' },
+  { hh: 'family', persons: 3, label: '3人世帯' },
+  { hh: 'family', persons: 4, label: '4人世帯' },
+  { hh: 'family', persons: 5, label: '5人世帯' },
+  { hh: 'infant', persons: 3, label: '乳幼児連れ' },
+  { hh: 'care', persons: 2, label: '要介護高齢者' },
+  { hh: 'wheel', persons: 2, label: '車いす使用者' },
+  { hh: 'power', persons: 2, label: '医療機器（電源）' },
+  { hh: 'pet', persons: 2, label: 'ペット同伴' },
+];
 const isCareT = (t) => !!(HH_TYPES[t] && HH_TYPES[t].wide); // 要介護・車いす・医療機器（入口近く・広め）
 const CARE_TAGS = Object.keys(HH_TYPES).filter((t) => HH_TYPES[t].wide);
 
