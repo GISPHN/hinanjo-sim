@@ -202,3 +202,11 @@ body.standalone { background: #eee; overflow: auto; display: block; height: auto
   .stage { height: 60vh; order: -1; }
   .panel { border: 0; max-height: none; }
 }
+
+/* 避難者先着モード */
+.tools3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; margin: 8px 0 4px; }
+.tools3 button { background: var(--panel2); color: var(--text); border: 2px solid #000; padding: 6px 2px; cursor: pointer; font-size: 12px; }
+.tools3 button.active { background: var(--yellow); color: #1a1c2c; }
+.selcard { display: flex; gap: 8px; align-items: center; background: var(--bg); border: 2px solid var(--yellow); padding: 6px; margin: 6px 0; }
+.selcard canvas { image-rendering: pixelated; }
+.selcard small { display: block; color: var(--muted); }
