@@ -40,6 +40,59 @@ function entranceInward(e) {
   return { top: { x: 0, y: 1 }, bottom: { x: 0, y: -1 }, left: { x: 1, y: 0 }, right: { x: -1, y: 0 } }[e.side];
 }
 function mainEntrance(state) { return state.entrances.find((e) => e.main) || state.entrances[0] || null; }
+/* ---- コンセント ---- */
+const OUTLET_NEAR = 2.0; // この距離（m）以内ならコンセントが使える
+function rectDist(r, p) { return Math.hypot(Math.max(r.x - p.x, 0, p.x - (r.x + r.w)), Math.max(r.y - p.y, 0, p.y - (r.y + r.h))); }
+/* 壁のコンセント＋床に置いた電源タップ。extra は運営中に置いた備品 */
+function outletPoints(state, extra = []) {
+  const pts = (state.outlets || []).map((o) => ({ x: o.x, y: o.y, wall: true }));
+  for (const it of [...state.items, ...extra]) if (it.type === 'power_strip' && it.ready !== false) pts.push({ ...U.center(it), strip: true });
+  return pts;
+}
+/* 壁沿いにランダムにコンセントを置く（入口・固定物の前は避ける） */
+function randomOutlets(state, rnd = Math.random) {
+  const V = state.venue, out = [];
+  const sides = [['top', V.w], ['bottom', V.w], ['left', V.h], ['right', V.h]];
+  for (const [side, len] of sides) {
+    const n = Math.max(1, Math.round(len / 9 + (rnd() - 0.5)));
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 20; k++) {
+        const a = U.snap(1 + rnd() * (len - 2));
+        const p = side === 'top' ? { x: a, y: 0 } : side === 'bottom' ? { x: a, y: V.h } : side === 'left' ? { x: 0, y: a } : { x: V.w, y: a };
+        const nearEnt = state.entrances.some((e) => e.side === side && a > e.pos - 0.8 && a < e.pos + e.width + 0.8);
+        const blocked = state.items.some((it) => itemKind(it) === 'obstacle' && rectDist(it, p) < 0.3);
+        if (!nearEnt && !blocked && !out.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 3)) { out.push({ id: U.uid('o'), side, ...p }); break; }
+      }
+    }
+  }
+  return out;
+}
+/* 壁のいちばん近い点に吸着（1.5m以内でなければ null） */
+function snapToWall(V, m) {
+  const d = { top: Math.abs(m.y), bottom: Math.abs(m.y - V.h), left: Math.abs(m.x), right: Math.abs(m.x - V.w) };
+  const side = Object.keys(d).sort((a, b) => d[a] - d[b])[0];
+  if (d[side] > 1.5) return null;
+  const x = U.snap(U.clamp(m.x, 0.2, V.w - 0.2)), y = U.snap(U.clamp(m.y, 0.2, V.h - 0.2));
+  return side === 'top' ? { side, x, y: 0 } : side === 'bottom' ? { side, x, y: V.h } : side === 'left' ? { side, x: 0, y } : { side, x: V.w, y };
+}
+
+/* 入口の外の列が伸びる向き：壁に沿って右（左右の壁の入口なら下）へ。余地が少なければ反対側へ */
+function queueDir(V, e) {
+  const along = e.side === 'top' || e.side === 'bottom' ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const len = along.x ? V.w : V.h, c = e.pos + e.width / 2;
+  const roomPlus = len + 1 - c, roomMinus = c + 1;
+  return roomPlus >= 6 || roomPlus >= roomMinus ? { along, dir: 1, room: roomPlus } : { along, dir: -1, room: roomMinus };
+}
+/* 入口の外に並ぶ i 番目の位置。lane 0＝受付待ち、1＝受付後の待ち。列が長くなると外側へ折り返す */
+const QUEUE_STEP = 0.75, QUEUE_ROW = 0.7, QUEUE_MARGIN = 3.8;
+function outsideQueueSpot(V, e, i, lane = 0) {
+  const ep = entrancePoint(e, V), inw = entranceInward(e), q = queueDir(V, e);
+  const perRow = Math.max(4, Math.floor(q.room / QUEUE_STEP));
+  const row = Math.floor(i / perRow), k = i % perRow;
+  const out = 0.7 + (row * 2 + lane) * QUEUE_ROW;
+  const a = q.dir * (0.2 + k * QUEUE_STEP);
+  return { x: ep.x - inw.x * out + q.along.x * a, y: ep.y - inw.y * out + q.along.y * a };
+}
 function itemKind(it) { return (CATALOG[it.type] || {}).kind; }
 function itemName(it) { return it.label || (it.type === 'unit' && it.props ? HH_TYPES[it.props.hh]?.name + 'の区画' : (CATALOG[it.type] || {}).name || it.type); }
 
@@ -54,6 +107,7 @@ function stateFromPreset(p, keepOpts) {
     version: 1,
     venue: { name: p.name, w: p.w, h: p.h },
     entrances: p.entrances.map((e) => ({ id: U.uid('e'), main: false, ...e })),
+    outlets: [],
     items: p.obstacles.map((o) => ({ id: U.uid('i'), type: 'obstacle', ...o })),
     planOpt: keepOpts ? keepOpts.planOpt : U.clone(PLAN_DEFAULTS),
     simOpt: keepOpts ? keepOpts.simOpt : U.clone(SIM_DEFAULTS),
@@ -79,6 +133,7 @@ const Store = {
     st.simOpt = Object.assign(U.clone(SIM_DEFAULTS), st.simOpt || {});
     st.simOpt.ratio = Object.assign(U.clone(SIM_DEFAULTS.ratio), st.simOpt.ratio || {});
     st.entrances = st.entrances || [];
+    st.outlets = st.outlets || [];
     return st;
   },
 };
@@ -101,9 +156,14 @@ const R = {
     this.cv.width = Math.round(this.cw * this.dpr); this.cv.height = Math.round(this.ch * this.dpr);
     this.cv.style.width = this.cw + 'px'; this.cv.style.height = this.ch + 'px';
     const V = App.state.venue, pad = 46;
-    this.scale = Math.max(2, Math.min((this.cw - pad * 2) / V.w, (this.ch - pad * 2) / V.h));
-    this.ox = Math.round((this.cw - V.w * this.scale) / 2);
-    this.oy = Math.round((this.ch - V.h * this.scale) / 2);
+    // 運営シミュレーション中は、入口の外の列が見えるよう正面入口側に余白をとる
+    const ex = { top: 0, bottom: 0, left: 0, right: 0 };
+    const me = App.mode === 'sim' ? mainEntrance(App.state) : null;
+    if (me) ex[me.side] = QUEUE_MARGIN;
+    const W = V.w + ex.left + ex.right, H = V.h + ex.top + ex.bottom;
+    this.scale = Math.max(2, Math.min((this.cw - pad * 2) / W, (this.ch - pad * 2) / H));
+    this.ox = Math.round((this.cw - W * this.scale) / 2 + ex.left * this.scale);
+    this.oy = Math.round((this.ch - H * this.scale) / 2 + ex.top * this.scale);
   },
   toM(px, py) { return { x: (px - this.ox) / this.scale, y: (py - this.oy) / this.scale }; },
 
@@ -173,9 +233,16 @@ const R = {
       if (e.side === 'top' || e.side === 'bottom') ctx.fillRect(X(p.x - half), (e.side === 'top' ? Y(0) - wall : Y(V.h)), S(e.width), wall);
       else ctx.fillRect((e.side === 'left' ? X(0) - wall : X(V.w)), Y(p.y - half), wall, S(e.width));
       const inw = entranceInward(e);
-      const lx = X(p.x) - inw.x * (wall + 14), ly = Y(p.y) - inw.y * (wall + 10);
+      let lx = X(p.x) - inw.x * (wall + 14), ly = Y(p.y) - inw.y * (wall + 10);
+      if (opts.sim && e.main) { // 列と重ならないよう、列と反対側にずらす
+        const q = queueDir(V, e), d = S(half) + 34;
+        lx -= q.along.x * q.dir * d; ly -= q.along.y * q.dir * (d - 14);
+      }
       this.label(ctx, e.main ? '正面入口' : '出入口', lx, ly, 11, e.main ? '#ffec27' : '#fff1e8', true);
     }
+    // コンセント（シミュレーション中はその回で使う位置）
+    const ols = opts.sim && App.sim && App.sim.outlets ? App.sim.outlets.filter((o) => o.wall) : (st.outlets || []);
+    for (const o of ols) this.outlet(ctx, X(o.x), Y(o.y), s, App.sim && App.sim.outletGlow);
     // 寸法表示
     this.label(ctx, `${U.f(V.w, 1)} m`, X(V.w / 2), Y(0) - wall - 12, 11, '#fff1e8', true);
     ctx.save(); ctx.translate(X(0) - wall - 14, Y(V.h / 2)); ctx.rotate(-Math.PI / 2);
@@ -191,10 +258,10 @@ const R = {
         if (CATALOG[sel.type]?.resizable) { ctx.fillStyle = '#ffec27'; ctx.fillRect(X(sel.x + sel.w) - 5, Y(sel.y + sel.h) - 5, 10, 10); ctx.strokeStyle = '#1a1c2c'; ctx.lineWidth = 1; ctx.strokeRect(X(sel.x + sel.w) - 5, Y(sel.y + sel.h) - 5, 10, 10); }
       }
       if (this.preview) {
-        const p = this.preview;
-        ctx.fillStyle = 'rgba(255,236,39,0.25)'; ctx.fillRect(X(p.x), Y(p.y), S(p.w), S(p.h));
-        ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.strokeRect(X(p.x), Y(p.y), S(p.w), S(p.h));
-        this.label(ctx, `${U.f(p.w)}×${U.f(p.h)} m`, X(p.x + p.w / 2), Y(p.y) - 8, 11, '#ffec27', true);
+        const p = this.preview, col = p.bad ? '#ff004d' : '#ffec27';
+        ctx.fillStyle = p.bad ? 'rgba(255,0,77,0.25)' : 'rgba(255,236,39,0.25)'; ctx.fillRect(X(p.x), Y(p.y), S(p.w), S(p.h));
+        ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(X(p.x), Y(p.y), S(p.w), S(p.h));
+        this.label(ctx, p.text || `${U.f(p.w)}×${U.f(p.h)} m`, X(p.x + p.w / 2), Y(p.y) - 8, 11, col, true);
       }
     }
   },
@@ -297,6 +364,57 @@ const R = {
         ctx.fillRect(x0 + c * px, y0 + r * px, px, px);
       }
     }
+  },
+  /* 吹き出し：声かけへの返事などを頭の上に数秒表示する */
+  say(hh, text, ms = 4200) { hh.say = { text: String(text).replace(/^「|」$/g, ''), until: performance.now() + ms }; },
+  bubbles(ctx, list, X, Y, px) {
+    const now = performance.now(); let next = Infinity;
+    for (const hh of list) {
+      if (!hh.say || hh.say.until <= now || hh.state === 'future' || hh.state === 'gone') continue;
+      next = Math.min(next, hh.say.until);
+      const fade = Math.min(1, (hh.say.until - now) / 500);
+      ctx.save(); ctx.globalAlpha = fade;
+      ctx.font = `12px ${FONT}`;
+      let t = hh.say.text; while (t.length > 2 && ctx.measureText(t).width > 210) t = t.slice(0, -1); if (t !== hh.say.text) t = t.slice(0, -1) + '…';
+      const w = Math.ceil(ctx.measureText(t).width) + 12, h = 20;
+      const cx = X(hh.pos.x), cy = Y(hh.pos.y) - 6 * px - 12;
+      const cwid = ctx.canvas.width / (this.dpr || 1);
+      const x = Math.round(U.clamp(cx - w / 2, 4, cwid - w - 4)), y = Math.round(Math.max(4, cy - h));
+      const ok = hh.say.kind !== 'ng';
+      ctx.fillStyle = '#1a1c2c'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4); ctx.fillRect(cx - 4, y + h, 8, 6);
+      ctx.fillStyle = ok ? '#fff1e8' : '#ffd6dc'; ctx.fillRect(x, y, w, h); ctx.fillRect(cx - 2, y + h, 4, 4);
+      this.label(ctx, t, cx, y + h / 2 + 1, 12, ok ? '#1a1c2c' : '#7e2553', false);
+      ctx.restore();
+    }
+    if (next < Infinity && (typeof Sim === 'undefined' || !Sim.running)) { clearTimeout(this._bt); this._bt = setTimeout(() => this.draw(), Math.max(60, Math.min(500, next - now))); }
+  },
+  /* スマホを充電したい人の目印（小さなスマホ） */
+  phone(ctx, cx, cy, px) {
+    const x = Math.round(cx - 6 * px), y = Math.round(cy - 1 * px), w = Math.max(3, 2 * px), h = Math.max(5, 3 * px);
+    ctx.fillStyle = '#1a1c2c'; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+    ctx.fillStyle = '#29adff'; ctx.fillRect(x, y, w, h);
+  },
+  /* 壁のコンセント（白いプレートに差込口2つ） */
+  outlet(ctx, x, y, s, glow) {
+    const w = Math.max(9, Math.round(s * 0.45)), h = Math.max(11, Math.round(s * 0.55));
+    if (glow) { ctx.fillStyle = 'rgba(255,236,39,0.35)'; ctx.fillRect(x - w, y - h, w * 2, h * 2); }
+    ctx.fillStyle = '#1a1c2c'; ctx.fillRect(x - w / 2 - 1, y - h / 2 - 1, w + 2, h + 2);
+    ctx.fillStyle = '#fff1e8'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
+    ctx.fillStyle = '#1a1c2c'; const k = Math.max(1, Math.round(w / 8));
+    ctx.fillRect(Math.round(x - w / 4) - k / 2, Math.round(y - h / 4), k, Math.max(2, Math.round(h / 4)));
+    ctx.fillRect(Math.round(x + w / 4) - k / 2, Math.round(y - h / 4), k, Math.max(2, Math.round(h / 4)));
+    ctx.fillRect(Math.round(x - w / 4) - k / 2, Math.round(y + h / 8), k, Math.max(2, Math.round(h / 4)));
+    ctx.fillRect(Math.round(x + w / 4) - k / 2, Math.round(y + h / 8), k, Math.max(2, Math.round(h / 4)));
+  },
+  /* 属性バッジ：要配慮者などが一目で分かるよう、頭の右上に1文字の札を付ける */
+  BADGE: { care: '介', wheel: '車', power: '電', infant: '乳', pet: '犬' },
+  badge(ctx, t, cx, cy, px) {
+    const ch = this.BADGE[t]; if (!ch) return;
+    const sz = Math.max(10, Math.round(px * 4.5));
+    const x = Math.round(cx + 1.5 * px), y = Math.round(cy - 4.5 * px - sz * 0.75);
+    ctx.fillStyle = '#1a1c2c'; ctx.fillRect(x - 1, y - 1, sz + 2, sz + 2);
+    ctx.fillStyle = HH_TYPES[t].color; ctx.fillRect(x, y, sz, sz);
+    this.label(ctx, ch, x + sz / 2, y + sz / 2 + 1, sz - 2, '#fff1e8', false);
   },
   label(ctx, text, x, y, size, color, shadow, maxW) {
     ctx.font = `${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

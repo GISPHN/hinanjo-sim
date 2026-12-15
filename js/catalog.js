@@ -53,6 +53,7 @@ const CATALOG = {
   // ---- 机・什器
   table_1845: { name: '折りたたみ長机 1800×450', cat: '机・照明', kind: 'object', w: 1.8, h: 0.45, color: '#9c6b3f', note: '幅1800×奥行450×高さ700mm。受付・物資配布に。', src: 'table' },
   table_1860: { name: '折りたたみ長机 1800×600', cat: '机・照明', kind: 'object', w: 1.8, h: 0.6, color: '#9c6b3f', note: '幅1800×奥行600×高さ700mm。', src: 'table60' },
+  power_strip: { name: '電源タップ（延長コード）', cat: '机・照明', kind: 'object', w: 0.5, h: 0.3, color: '#e8e8e8', sprite: 'plug', note: '壁のコンセントから延長して床に電源を確保する。コードの長さ（5m程度）と容量（合計1500W程度まで）に注意。' },
   led_light:  { name: 'LED投光器（展開時）', cat: '机・照明', kind: 'object', w: 1.135, h: 1.325, color: '#f2d24b', sprite: 'light', note: '展開寸法W113.5×D132.5cm。', src: 'jrcTokyo' },
   // ---- 衛生
   wota:         { name: '循環型シャワー（WOTA BOX）設置区画', cat: '衛生', kind: 'object', w: 2.0, h: 4.0, color: '#3fa7a4', sprite: 'shower', note: '1台あたり幅2m×奥行4mの平坦地、電源100V×2口、給湯器の屋外設置場所が必要。', src: 'wota' },
@@ -96,9 +97,12 @@ const HH_TYPES = {
   family: { name: '家族（4人）',  short: '家族', persons: 4, color: '#52b788', priority: 5, sprite: 'person', desc: '' },
   couple: { name: '2人世帯',      short: '2人', persons: 2, color: '#40916c', priority: 6, sprite: 'person', desc: '' },
   single: { name: '単身',         short: '単身', persons: 1, color: '#2d6a4f', priority: 7, sprite: 'person', desc: '' },
+  power:  { name: '医療機器使用者（電源が必要）', short: '電源', persons: 2, color: '#f77f00', priority: 1.5, wide: true, power: true, sprite: 'device', desc: '在宅酸素・人工呼吸器・CPAP など。コンセントの近く（約2m以内）が必要。' },
   pet:    { name: 'ペット同伴',   short: 'ペット', persons: 2, color: '#a1887f', priority: 9, far: true, sprite: 'dog', desc: '他の世帯から離し、ペット飼育スペースへ動線を確保。' },
 };
 const GENERAL_TAGS = ['family', 'couple', 'single'];
+const isCareT = (t) => !!(HH_TYPES[t] && HH_TYPES[t].wide); // 要介護・車いす・医療機器（入口近く・広め）
+const CARE_TAGS = Object.keys(HH_TYPES).filter((t) => HH_TYPES[t].wide);
 
 /* 施設プリセット（寸法は目安。実測で上書きしてください） */
 const VENUE_PRESETS = [
@@ -130,6 +134,8 @@ const SPRITES = {
   person: ['..000..', '.0fff0.', '.0f0f0.', '..fff..', '.sssss.', 'fsssssf', '.sssss.', '.s...s.', '.0...0.'],
   elder:  ['..666..', '.6fff6.', '.0f0f0.', '..fff..', '.sssss4', 'fsssss4', '.sssss4', '.s...s4', '.0...04'],
   wheel:  ['..000...', '.0fff0..', '..fff...', '.ssss...', '.sssss..', '.ssssff.', '0660066.', '6..66..6', '.66..66.'],
+  device: ['..000....', '.0fff0...', '.0f0f0...', '..fff.666', '.sssss6c6', 'fsssssf66', '.sssss.0.', '.s...s.0.', '.0...0.00'],
+  plug:   ['.7777.', '7.0.07', '7.0.07', '777777', '..66..', '..66..', '...6..'],
   baby:   ['..000....', '.0fff0...', '.0f0f0...', '..fff....', '.sssss.e.', 'fsssssfef', '.sssss.e.', '.s...s...', '.0...0...'],
   dog:    ['......44', '4....404', '4444444.', '.444444.', '.4.4.44.', '.0.0.00.'],
   bed:    ['gggggg', 'g7777g', 'g7c77g', 'g7777g', 'g7777g', 'g7777g', 'g7777g', 'gggggg'],

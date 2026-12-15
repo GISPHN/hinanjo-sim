@@ -8,13 +8,24 @@
 
 const Chaos = {
   tool: 'select', selected: null, rot: false, CELL: 0.5,
-  GROUP: { care: 3, wheel: 3, infant: 4, pet: 6 },
+  GROUP: { care: 3, wheel: 3, power: 3, infant: 4, pet: 6 },
   GROUP_NAME: { 1: '通路', 2: '機能スペース', 3: '要配慮者エリア', 4: '乳幼児エリア', 5: '一般エリア', 6: 'ペットエリア' },
   BLANKET: ['#2f6fd0', '#8a8f9c', '#c9a46a', '#5b7f3a', '#9b5de5'],
   REFUSE: ['「せっかく確保した場所なので動きたくない」', '「家族がそろうまで待ってほしい」', '「腰が痛くて、今は動けない」', '「なぜうちだけ移動なのか」', '「荷物が多くて大変なんです」', '「ここは子どもが落ち着いているので…」'],
   ACCEPT: ['「わかりました」と移動してくれました', '事情を説明すると納得してくれました', '「そのほうが助かります」と快く移動しました'],
+  ACCEPT_SAY: ['わかりました', 'そういう事情なら…', 'そのほうが助かります', 'いいですよ、移ります'],
+  SHRINK_SAY: ['少し詰めますね', 'はい、寄せます', 'お互いさまですね'],
 
   groupOf(t) { return this.GROUP[t] || 5; },
+  POWER_REFUSE: ['「この機械は電源がないと止まってしまうんです」', '「夜に呼吸器を使うので、コンセントの近くでないと困ります」', '「酸素の機械の電源を抜けません」'],
+  CHARGE_REFUSE: ['「スマホの充電が切れそうで、ここを離れたくない」', '「家族と連絡を取りたいので充電させてほしい」', '「やっとコンセントの近くを取れたのに」'],
+  refuseLine(hh, leavingOutlet, rnd) {
+    if (leavingOutlet && HH_TYPES[hh.t].power) return this.POWER_REFUSE[Math.floor(rnd() * this.POWER_REFUSE.length)];
+    if (leavingOutlet && hh.charger) return this.CHARGE_REFUSE[Math.floor(rnd() * this.CHARGE_REFUSE.length)];
+    if (hh.t === 'pet') return '「この子が落ち着かないので、ここにいさせてほしい」';
+    return this.REFUSE[Math.floor(rnd() * this.REFUSE.length)];
+  },
+  nearOutlet(sim, r) { return (sim.outlets || []).some((q) => rectDist(r, q) <= OUTLET_NEAR); },
 
   /* ---------------- 生成 ---------------- */
   create(state) {
@@ -36,20 +47,26 @@ const Chaos = {
       if (o.pattern === 'burst') arrive = rnd() * 20;
       else if (o.pattern === 'waves') arrive = Math.floor(rnd() * Math.max(1, o.waves)) * o.waveInterval + rnd() * 15;
       else arrive = rnd() * o.duration;
-      const coopBase = (o.coop ?? 65) / 100 + (rnd() - 0.5) * 0.5 + (t === 'care' || t === 'wheel' ? 0.1 : 0) + (t === 'pet' ? -0.1 : 0);
+      const coopBase = (o.coop ?? 65) / 100 + (rnd() - 0.5) * 0.5 + (isCareT(t) ? 0.1 : 0) + (t === 'pet' ? -0.1 : 0);
       hhs.push({ id: 'h' + hhs.length, t, persons: p, arrive: Math.floor(arrive), state: 'future', pos: { ...ep }, target: null, spot: null,
+        charger: !isCareT(t) && t !== 'pet' && rnd() < 0.18, // スマホを充電したい人：コンセントの近くを取りたがる
         coop: U.clamp(coopBase, 0.1, 0.95), asked: 0, accepted: 0, cooldown: 0, busy: false, pending: null, color: this.BLANKET[hhs.length % this.BLANKET.length], selfSettled: false });
       persons += p;
     }
     hhs.sort((a, b) => a.arrive - b.arrive);
 
+    // コンセント：①で置いていなければ（または指定があれば）ランダムに配置
+    const useRandom = o.randomOutlets || !(state.outlets || []).length;
+    const wallOutlets = useRandom ? randomOutlets(state, rnd) : state.outlets;
+    const baseOutlets = outletPoints({ ...state, outlets: wallOutlets });
     // 理想の区画割り（属性構成に合わせて Planner で計算）
     const counts = {}; Object.keys(HH_TYPES).forEach((t) => { counts[t] = 0; }); hhs.forEach((h) => { counts[h.t]++; });
-    const idealState = { ...state, items: state.items.filter((i) => itemKind(i) === 'obstacle' && !i.gen), planOpt: { ...state.planOpt, counts, shrinkToFit: true } };
+    const idealState = { ...state, outlets: wallOutlets, items: state.items.filter((i) => itemKind(i) === 'obstacle' && !i.gen), planOpt: { ...state.planOpt, counts, shrinkToFit: true } };
     const ideal = Planner.run(idealState);
 
     const sim = {
-      kind: 'chaos', t: 0, o, rnd, V, ep, inw, obstacles, hhs, reserved: [],
+      outlets: baseOutlets, baseOutlets, outletsRandom: useRandom,
+      kind: 'chaos', t: 0, o, rnd, V, ep, inw, me, obstacles, hhs, reserved: [], items: [],
       staff: Array.from({ length: Math.max(1, o.staff | 0) }, () => ({ task: null, until: 0 })),
       log: [], series: [], requests: 0, accepts: 0, refusals: 0, finished: false, totalPersons: persons,
       ideal: ideal.error ? null : { items: ideal.items.filter((i) => i.gen), perPerson: ideal.perPerson },
@@ -59,14 +76,16 @@ const Chaos = {
 
     // 最初から中にいる世帯：思い思いに場所を取る
     const n = Math.round(hhs.length * ((o.preOccupy ?? 60) / 100));
-    const pool = [...hhs].sort(() => rnd() - 0.5).slice(0, n);
+    // 電源が必要な人・充電したい人は早く来てコンセントの近くを押さえがち
+    const pool = [...hhs].sort(() => rnd() - 0.5).slice(0, n).sort((a, b) => (this.wantsPower(b) ? 1 : 0) - (this.wantsPower(a) ? 1 : 0));
     for (const hh of pool) {
       hh.arrive = 0; hh.arrivedAt = 0; hh.state = 'inside'; hh.selfSettled = true;
       this.settle(sim, hh); hh.pos = U.center(hh.spot);
     }
     this.log(sim, `管理者が到着すると、すでに ${pool.length} 世帯が思い思いの場所を陣取っていました。一人ずつ声をかけて整理しましょう。`, 'warn');
+    this.log(sim, useRandom ? `コンセント（壁の白い🔌）は ${wallOutlets.length} か所。今回はランダムな位置です。コンセントの近くはスマホの充電をしたい人に早々に取られがちです。` : `コンセントは ${wallOutlets.length} か所（①で設定した位置）。`);
     if (o.events) sim.events = [{ t: 20 + Math.floor(rnd() * Math.max(20, o.duration - 40)), type: 'aftershock', done: false }, { t: 40 + Math.floor(rnd() * Math.max(20, o.duration - 40)), type: 'blackout', done: false }];
-    sim.lights = []; sim.hasLight = false; sim.darkUntil = -1; sim.shakeUntil = 0;
+    sim.lights = []; sim.baseLights = []; sim.hasLight = false; sim.darkUntil = -1; sim.shakeUntil = 0;
     this.selected = null; this.tool = 'select'; this.rot = false;
     sim.lastEval = this.evaluate(sim);
     return sim;
@@ -106,6 +125,7 @@ const Chaos = {
   free(sim, r, ignoreId, forSettle) {
     if (r.x < -1e-6 || r.y < -1e-6 || r.x + r.w > sim.V.w + 1e-6 || r.y + r.h > sim.V.h + 1e-6) return false;
     if (sim.obstacles.some((o) => U.overlap(r, o))) return false;
+    if ((sim.items || []).some((it) => U.overlap(r, it))) return false; // 運営中に置いた備品
     for (const h of sim.hhs) {
       if (h.id === ignoreId) continue;
       if (h.spot && ['inside', 'walking'].includes(h.state) && U.overlap(r, h.spot)) return false;
@@ -119,8 +139,18 @@ const Chaos = {
     }
     return true;
   },
+  wantsPower(hh) { return HH_TYPES[hh.t].power || hh.charger; },
   settle(sim, hh) {
     const rnd = sim.rnd, V = sim.V;
+    // コンセントの近くを狙う（医療機器の人・スマホを充電したい人）
+    if (this.wantsPower(hh) && sim.outlets.length) {
+      for (let k = 0; k < 160; k++) {
+        const q = sim.outlets[Math.floor(rnd() * sim.outlets.length)];
+        const area = Math.max(1.6, hh.persons * (1.6 + rnd() * 2)), w = Math.max(0.9, U.snap(Math.sqrt(area * (0.6 + rnd())))), h = Math.max(0.9, U.snap(area / w));
+        const r = { x: U.snap(U.clamp(q.x - w / 2 + (rnd() - 0.5) * 2, 0, V.w - w)), y: U.snap(U.clamp(q.y - h / 2 + (rnd() - 0.5) * 2, 0, V.h - h)), w, h };
+        if (this.nearOutlet(sim, r) && this.free(sim, r, hh.id, true)) { hh.spot = r; return true; }
+      }
+    }
     for (let k = 0; k < 400; k++) {
       let a = rnd() < 0.18 ? 4 + rnd() * 2.5 : 1.6 + rnd() * 2.4; // ㎡/人（広く取りすぎる人もいる）
       if (k > 200) a = 1.3 + rnd() * 0.7;
@@ -148,19 +178,22 @@ const Chaos = {
     const o = sim.o; sim.t += 1; const t = sim.t;
     for (const hh of sim.hhs) if (hh.state === 'future' && hh.arrive <= t) {
       hh.arrivedAt = t;
-      if (o.holdAtEntrance) { hh.state = 'waiting'; hh.waitSince = t; }
+      if (o.holdAtEntrance || sim.receptionOpen) { hh.state = 'waiting'; hh.waitSince = t; }
       else { this.settle(sim, hh); hh.selfSettled = true; hh.state = 'walking'; hh.target = U.center(hh.spot); }
     }
-    for (const hh of sim.hhs) if (hh.state === 'waiting' && !hh.busy && t - hh.waitSince >= o.maxWait) {
+    // 待ちきれずに自分で場所を取る。受付が開設されていれば我慢してくれる人が多い（待てる時間が長く、あきらめる確率も低い）
+    for (const hh of sim.hhs) if (hh.state === 'waiting' && !hh.busy && (sim.receptionOpen ? (t - hh.waitSince >= o.maxWait * 1.5 && sim.rnd() < 0.04) : t - hh.waitSince >= o.maxWait)) {
       this.settle(sim, hh); hh.selfSettled = true; hh.state = 'walking'; hh.target = U.center(hh.spot);
       this.log(sim, `${this.label(hh)} が待ちきれず、自分で場所を確保しました。`, 'warn');
+      R.say(hh, 'もう待てない！自分で探します', 4200); hh.say.kind = 'ng';
     }
     for (const ev of sim.events) if (!ev.done && ev.t <= t) {
       ev.done = true;
       if (ev.type === 'aftershock') { sim.haltUntil = t + 10; Sim.quake(sim); for (const s of sim.staff) if (s.task) s.until += 10; this.log(sim, '余震発生！ 安全確認のため声かけを10分間中断します。', 'bad'); }
-      if (ev.type === 'blackout') { sim.darkUntil = t + 30; this.log(sim, '停電発生！ 暗くて声かけや移動に時間がかかります（30分）。', 'bad'); }
+      if (ev.type === 'blackout') { sim.darkUntil = t + 30; this.log(sim, sim.hasLight ? '停電発生！ 投光器で照明を確保しています（30分）。' : '停電発生！ 暗くて声かけや移動に時間がかかります（30分）。投光器を置けば周りが明るくなります。', 'bad'); }
     }
-    for (const st of sim.staff) if (st.task && st.until <= t) { const task = st.task; st.task = null; this.resolve(sim, task); }
+    SimItems.tick(sim);
+    for (const st of sim.staff) if (st.task && st.task.kind !== 'item' && st.until <= t) { const task = st.task; st.task = null; this.resolve(sim, task); }
     for (const hh of sim.hhs) if (hh.state === 'walking' && hh.target && Math.hypot(hh.pos.x - hh.target.x, hh.pos.y - hh.target.y) < 0.2) hh.state = 'inside';
     if (t % 5 === 0) {
       const ev = this.evaluate(sim); sim.lastEval = ev;
@@ -175,10 +208,11 @@ const Chaos = {
   },
 
   moveAgents(sim, gm) {
+    let waitIdx = 0;
     for (const hh of sim.hhs) {
-      if (hh.state === 'waiting') { const i = sim.hhs.filter((h) => h.state === 'waiting').indexOf(hh); hh.target = { x: sim.ep.x - sim.inw.x * (0.6 + i * 0.55) + (sim.inw.y ? ((i % 2) * 0.4 - 0.2) : 0), y: sim.ep.y - sim.inw.y * (0.6 + i * 0.55) + (sim.inw.x ? ((i % 2) * 0.4 - 0.2) : 0) }; }
+      if (hh.state === 'waiting') hh.target = outsideQueueSpot(sim.V, sim.me, waitIdx++, 0); // 入口の外、壁に沿って横に並ぶ
       if (!hh.target) continue;
-      const sp = (['care', 'wheel'].includes(hh.t) ? 18 : 40) * gm;
+      const sp = (isCareT(hh.t) ? 18 : 40) * gm;
       const dx = hh.target.x - hh.pos.x, dy = hh.target.y - hh.pos.y, d = Math.hypot(dx, dy);
       if (d <= sp || d < 0.01) hh.pos = { ...hh.target }; else { hh.pos.x += (dx / d) * sp; hh.pos.y += (dy / d) * sp; }
     }
@@ -208,7 +242,7 @@ const Chaos = {
     if (!st) { UI.toast('手の空いているスタッフがいません。スタッフを増やすか、少し待ちましょう'); return; }
     if (!this.free(sim, dest, hh.id, false)) { UI.toast('そこには他の人や固定物があります。先に場所を空けてもらいましょう'); return; }
     const far = hh.spot ? U.manhattan(U.center(hh.spot), U.center(dest)) : 0;
-    st.task = { hh, kind, dest }; st.until = t + (hh.state === 'waiting' ? 2 : kind === 'shrink' ? 3 : 5) + Math.ceil(far / 40) + (Sim.isDark(sim) ? 2 : 0);
+    st.task = { hh, kind, dest }; st.until = t + (hh.state === 'waiting' ? 2 : kind === 'shrink' ? 3 : 5) + Math.ceil(far / 40) + (Sim.isDark(sim) && !sim.hasLight ? 2 : 0);
     hh.busy = true; hh.pending = dest; sim.requests++;
     this.log(sim, `スタッフが ${this.label(hh)} に${kind === 'shrink' ? '少し詰めてもらうよう' : hh.state === 'waiting' ? '場所を案内' : '移動をお願い'}しています…`);
   },
@@ -222,17 +256,26 @@ const Chaos = {
       const curPP = (hh.spot.w * hh.spot.h) / hh.persons, newPP = (dest.w * dest.h) / hh.persons;
       if (task.kind === 'shrink') p += 0.1;
       else if (newPP < curPP * 0.8) p -= 0.2; else if (newPP >= curPP) p += 0.1;
-      if (['care', 'wheel'].includes(hh.t) && U.manhattan(U.center(dest), sim.ep) < U.manhattan(U.center(hh.spot), sim.ep)) p += 0.15;
+      if (isCareT(hh.t) && U.manhattan(U.center(dest), sim.ep) < U.manhattan(U.center(hh.spot), sim.ep)) p += 0.15;
+      const nCur = this.nearOutlet(sim, hh.spot), nDest = this.nearOutlet(sim, dest);
+      if (nCur && !nDest) p -= HH_TYPES[hh.t].power ? 0.6 : hh.charger ? 0.3 : 0;
+      if (HH_TYPES[hh.t].power && nDest && !nCur) p += 0.3;
+      if (HH_TYPES[hh.t].power && nCur && !nDest) p = Math.min(p, 0.15); // 医療機器の電源は手放せない
     }
+    if (hh.state === 'waiting' && HH_TYPES[hh.t].power && sim.outlets.length && !this.nearOutlet(sim, dest)) p = 0.35; // 電源のない場所には行きたがらない
     p = U.clamp(p, 0.05, 0.97);
     if (sim.rnd() < p) {
       const wasWaiting = hh.state === 'waiting';
+      const k = Math.floor(sim.rnd() * 4);
+      R.say(hh, HH_TYPES[hh.t].power && this.nearOutlet(sim, dest) ? '電源の近くなら安心です' : wasWaiting ? 'ありがとうございます' : task.kind === 'shrink' ? this.SHRINK_SAY[k % 3] : this.ACCEPT_SAY[k]);
       hh.spot = dest; hh.state = 'walking'; hh.target = U.center(dest); hh.accepted++; sim.accepts++;
       this.log(sim, wasWaiting ? `${this.label(hh)} を案内した場所に通しました。` : `${this.label(hh)}：${this.ACCEPT[Math.floor(sim.rnd() * this.ACCEPT.length)]}。`, 'good');
     } else {
       hh.asked++; hh.coop = Math.max(0.05, hh.coop - 0.05); hh.cooldown = sim.t + 8; sim.refusals++;
-      const msg = hh.t === 'pet' ? '「この子が落ち着かないので、ここにいさせてほしい」' : this.REFUSE[Math.floor(sim.rnd() * this.REFUSE.length)];
+      const leaving = hh.state === 'waiting' ? HH_TYPES[hh.t].power && !this.nearOutlet(sim, dest) : this.nearOutlet(sim, hh.spot) && !this.nearOutlet(sim, dest);
+      const msg = hh.state === 'waiting' && leaving ? '「そこには電源がありません。医療機器が使えないと困ります」' : this.refuseLine(hh, leaving, sim.rnd);
       this.log(sim, `${this.label(hh)} に断られました：${msg}`, 'warn');
+      R.say(hh, msg, 5200); hh.say.kind = 'ng';
     }
   },
   shrink(sim, hh) {
@@ -250,7 +293,9 @@ const Chaos = {
 
   /* ---------------- 操作 ---------------- */
   hitHH(sim, m) {
-    return sim.hhs.find((h) => h.state === 'waiting' && Math.hypot(h.pos.x - m.x, h.pos.y - m.y) < 0.7)
+    const d = (h) => Math.hypot(h.pos.x - m.x, h.pos.y - m.y);
+    const w = sim.hhs.filter((h) => h.state === 'waiting' && d(h) < 0.6).sort((a, b) => d(a) - d(b))[0];
+    return w
       || [...sim.hhs].reverse().find((h) => h.spot && ['inside', 'walking'].includes(h.state) && U.inside(m, h.spot));
   },
   onClick(m) {
@@ -303,6 +348,8 @@ const Chaos = {
     const edge = (a, b) => Math.hypot(Math.max(0, b.x - (a.x + a.w), a.x - (b.x + b.w)), Math.max(0, b.y - (a.y + a.h), a.y - (b.y + b.h)));
     const pets = placed.filter((h) => h.t === 'pet'), sens = placed.filter((h) => [3, 4].includes(this.groupOf(h.t)));
     const petOK = pets.filter((p) => sens.every((s) => edge(p.spot, s.spot) >= 4)).length;
+    const powH = placed.filter((h) => HH_TYPES[h.t].power), powOK = powH.filter((h) => this.nearOutlet(sim, h.spot)).length;
+    const outletHog = placed.filter((h) => !HH_TYPES[h.t].power && this.nearOutlet(sim, h.spot)).length;
     const total = sim.totalPersons;
     const insidePersons = U.sum(placed, (h) => h.persons);
     return {
@@ -313,6 +360,7 @@ const Chaos = {
       fair: sim.hhs.length ? fairOK / sim.hhs.length : 0,
       careDist: careN ? careD / careN : 0, careN,
       petShare: pets.length ? petOK / pets.length : 1, petN: pets.length,
+      powShare: powH.length ? powOK / powH.length : 1, powN: powH.length, powOK, outletHog,
       unsettled: sim.hhs.filter((h) => !placed.includes(h)).length,
     };
   },
@@ -321,7 +369,8 @@ const Chaos = {
     const E = sim.lastEval || this.evaluate(sim);
     const careScore = E.careN === 0 ? 1 : sim.idealCareDist && E.careDist ? U.clamp(sim.idealCareDist / E.careDist, 0, 1) : 0.5;
     const sc = {
-      match: { label: '理想の区画との一致', max: 25, v: 25 * E.match },
+      match: { label: '理想の区画との一致', max: 20, v: 20 * E.match },
+      power: { label: '電源が必要な人への配慮', max: 5, v: 5 * (E.powShare ?? 1) },
       aisle: { label: '通路の確保', max: 25, v: 25 * E.aisleFree },
       care: { label: '要配慮者の位置', max: 15, v: 15 * careScore },
       fair: { label: '面積の公平さ', max: 15, v: U.clamp(15 * E.fair - E.overlaps, 0, 15) },
@@ -336,9 +385,11 @@ const Chaos = {
     if (careScore < 0.8) tips.push('要介護・車いすの世帯を入口の近くへ。本人にとっても利点があるので、承諾してもらいやすい傾向があります。');
     if (E.fair < 0.6) tips.push('広く取りすぎている世帯や、狭すぎる世帯があります。「詰めてもらう」で1人あたりの面積をそろえましょう。');
     if (E.facFree < 0.85) tips.push('受付・救護所・授乳室などを置きたい場所がふさがれています。早めにエリアを確保しましょう。');
+    if (E.powN && E.powShare < 1) tips.push(`電源が必要な世帯（在宅酸素・人工呼吸器・CPAP等）のうち ${E.powN - E.powOK} 世帯がコンセントから離れています。コンセントの近くを充電目的で使っている人に譲ってもらうか、電源タップで延長しましょう。`);
+    if (E.outletHog > 2 && E.powN && E.powShare < 1) tips.push('コンセントの近くをスマホの充電などで占有している世帯があります。「充電コーナー」を設けて共用にすると、場所の取り合いを防げます。');
     if (E.petN && E.petShare < 1) tips.push('ペット同伴の世帯が要配慮者や乳幼児の近くにいます。奥やペットスペースへの移動をお願いしましょう。');
     if (sim.refusals > sim.accepts) tips.push('断られることが多かったようです。同じ人に続けて頼むほど断られやすくなるので、時間をおくか、移動先の利点を伝えられる場所を選びましょう。');
-    if (!sim.o.holdAtEntrance && sim.hhs.filter((h) => h.selfSettled && h.arrive > 0).length > 3) tips.push('あとから来た人も空いた場所に自分で入りました。「新しく来た人を入口で待ってもらう」を使うと、案内しながら受け入れられます。');
+    if (!sim.o.holdAtEntrance && sim.hhs.filter((h) => h.selfSettled && h.arrive > 0).length > 3) tips.push('あとから来た人も空いた場所に自分で入りました。早めに「受付」を設置してスタッフを専任にするか、「新しく来た人を入口で待ってもらう」を使うと、案内しながら受け入れられます。');
     if (E.unsettled) tips.push(`まだ場所が決まっていない世帯が ${E.unsettled} 世帯あります。`);
     return {
       kind: 'chaos', sc, total, grade, tips, series: sim.series, log: sim.log, minutes: sim.t,
@@ -346,7 +397,7 @@ const Chaos = {
       requests: sim.requests, accepts: sim.accepts, refusals: sim.refusals,
       matchPct: E.matchPct, aisleFreePct: Math.round(100 * E.aisleFree), overlaps: E.overlaps, unsettled: E.unsettled,
       preInside: sim.hhs.filter((h) => h.arrive === 0).length, idealPerPerson: this.idealA(sim),
-      careN: E.careN, careDist: E.careDist, idealCareDist: sim.idealCareDist,
+      careN: E.careN, careDist: E.careDist, idealCareDist: sim.idealCareDist, powN: E.powN, powOK: E.powOK, outlets: sim.outlets.filter((o) => o.wall).length, outletsRandom: sim.outletsRandom,
     };
   },
 
@@ -383,6 +434,8 @@ const Chaos = {
       if (hh.id === this.selected) { ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 3; ctx.setLineDash([4, 3]); ctx.strokeRect(x - 2, y - 2, w + 4, h + 4); ctx.setLineDash([]); }
       if (hh.pending) { const d = hh.pending; ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(X(d.x), Y(d.y), S(d.w), S(d.h)); ctx.beginPath(); ctx.moveTo(X(r.x + r.w / 2), Y(r.y + r.h / 2)); ctx.lineTo(X(d.x + d.w / 2), Y(d.y + d.h / 2)); ctx.stroke(); ctx.setLineDash([]); }
     }
+    SimItems.draw(ctx, X, Y, S, s, sim);
+    const pxB = px;
     // 人
     for (const hh of sim.hhs) {
       if (hh.state === 'future') continue;
@@ -390,9 +443,12 @@ const Chaos = {
       if (hh.id === this.selected && hh.state === 'waiting') { ctx.fillStyle = '#ffec27'; ctx.fillRect(cx - 7 * px / 2 - 3, cy - 9 * px / 2 - 3, 7 * px + 6, 9 * px + 6); }
       if (hh.state === 'waiting') Sim.waitMark(ctx, cx, cy, px, sim.t - hh.waitSince);
       R.sprite(ctx, T.sprite, cx, cy, px, T.color);
+      R.badge(ctx, hh.t, cx, cy, px);
+      if (hh.charger) R.phone(ctx, cx, cy, px);
       if (hh.busy) R.label(ctx, '…', cx, cy - 7 * px, 13, '#ffec27', true);
-      else if (hh.cooldown > sim.t) { ctx.fillStyle = '#ff004d'; ctx.fillRect(cx + 4 * px, cy - 6 * px, 2 * px, 4 * px); ctx.fillRect(cx + 4 * px, cy - px, 2 * px, px); }
+      else if (hh.cooldown > sim.t) { ctx.fillStyle = '#ff004d'; ctx.fillRect(cx - 6 * px, cy - 6 * px, 2 * px, 4 * px); ctx.fillRect(cx - 6 * px, cy - px, 2 * px, px); }
     }
+    R.bubbles(ctx, sim.hhs, X, Y, pxB);
     const hhmm = `${String(Math.floor(sim.t / 60)).padStart(2, '0')}:${String(sim.t % 60).padStart(2, '0')}`;
     ctx.fillStyle = 'rgba(26,28,44,0.85)'; ctx.fillRect(8, 8, 250, 26);
     R.label(ctx, `発災後 ${hhmm}  整理度 ${sim.lastEval ? sim.lastEval.matchPct : 0}%${sim.t < sim.haltUntil ? '  余震で中断中' : ''}`, 133, 21, 13, '#ffec27', false);

@@ -25,7 +25,7 @@ const Report = {
       <p class="meta">${U.esc(opt.title || '避難所開設計画の検討')}　｜　${U.esc(opt.author || '')}　｜　作成：${date}</p>
       <h2>1. 施設の概要</h2>
       <table><tr><th>施設名</th><td>${U.esc(V.name)}</td><th>寸法</th><td>${V.w} m × ${V.h} m（${U.f(V.w * V.h, 0)} ㎡）</td></tr>
-      <tr><th>出入口</th><td>${st.entrances.length} か所</td><th>居住区画の合計面積</th><td>${U.f(E.livingArea, 0)} ㎡（床面積の ${U.f(100 * E.livingArea / (V.w * V.h), 0)}%）</td></tr></table>
+      <tr><th>出入口・コンセント</th><td>${st.entrances.length} か所・コンセント ${(st.outlets || []).length} か所</td><th>居住区画の合計面積</th><td>${U.f(E.livingArea, 0)} ㎡（床面積の ${U.f(100 * E.livingArea / (V.w * V.h), 0)}%）</td></tr></table>
       <h2>2. 区画計画（平面図）</h2>
       <img src="${img}" alt="平面図">
       <h2>3. 区画計画の評価　<span class="badge">${E.total}点 / ランク ${E.grade}</span></h2>
@@ -46,7 +46,7 @@ const Report = {
       <tr><th>避難者</th><td>${S.households}世帯・${S.totalPersons}人（最初から中にいた世帯 ${S.preInside}）</td></tr>
       <tr><th>条件</th><td>話を聞いてくれやすい人 ${so.coop}%、声かけスタッフ ${so.staff}人、あとから来た人：${so.holdAtEntrance ? '入口で待ってもらい案内' : '自分で場所を確保'}</td></tr></table>
       <div class="cols"><div>${scoreTable(S.sc)}</div>
-      <div><table><tr><th>整理度（理想との一致）</th><td>${S.matchPct}%</td></tr><tr><th>理想の通路の空き</th><td>${S.aisleFreePct}%</td></tr><tr><th>声かけ回数</th><td>${S.requests}回（承諾 ${S.accepts}・拒否 ${S.refusals}）</td></tr><tr><th>場所の重なり</th><td>${S.overlaps}か所</td></tr><tr><th>場所が未確定の世帯</th><td>${S.unsettled}世帯</td></tr><tr><th>理想の1人あたり面積</th><td>${U.f(S.idealPerPerson, 2)} ㎡</td></tr><tr><th>経過時間</th><td>${S.minutes}分</td></tr></table></div></div>
+      <div><table><tr><th>整理度（理想との一致）</th><td>${S.matchPct}%</td></tr><tr><th>理想の通路の空き</th><td>${S.aisleFreePct}%</td></tr><tr><th>声かけ回数</th><td>${S.requests}回（承諾 ${S.accepts}・拒否 ${S.refusals}）</td></tr><tr><th>場所の重なり</th><td>${S.overlaps}か所</td></tr><tr><th>場所が未確定の世帯</th><td>${S.unsettled}世帯</td></tr><tr><th>コンセント</th><td>${S.outlets ?? '-'}か所${S.outletsRandom ? '（ランダム配置）' : ''}</td></tr><tr><th>電源が必要な世帯がコンセント近く</th><td>${S.powN ? `${S.powOK} / ${S.powN}世帯` : '対象なし'}</td></tr><tr><th>理想の1人あたり面積</th><td>${U.f(S.idealPerPerson, 2)} ㎡</td></tr><tr><th>経過時間</th><td>${S.minutes}分</td></tr></table></div></div>
       <h3>整理度の推移（緑：避難所内、赤：理想の通路上、橙：入口待ち）</h3>
       <img src="${chartImg}" alt="時系列グラフ" class="chart">
       ${simImg ? `<h3>終了時の配置（点線＝理想の区画、枠色 緑＝理想どおり／黄＝一部ずれ／赤＝大きくずれ）</h3><img src="${simImg}" alt="終了時の配置">` : ''}
@@ -59,7 +59,7 @@ const Report = {
       <tr><th>避難者</th><td>${S.households}世帯・${S.totalPersons}人（要介護・車いす ${S.careN}世帯）</td></tr>
       <tr><th>運営体制</th><td>受付 ${App.sim ? App.sim.desks.length : so.desks}台・1世帯 ${so.serviceMin}分、声かけスタッフ ${so.staff}人、割当：${so.autoAssign ? 'おまかせ' : '手動'}、入りきらない時：${so.overflow === 'aisle' ? '通路で受入' : '他避難所へ案内'}</td></tr></table>
       <div class="cols"><div>${scoreTable(S.sc)}</div>
-      <div><table><tr><th>区画で受け入れた人</th><td>${S.placedP}人</td></tr><tr><th>通路で過ごした人</th><td>${S.aisleP}人</td></tr><tr><th>他避難所へ案内</th><td>${S.redirP}人</td></tr><tr><th>平均待ち時間</th><td>${U.f(S.avgWait, 0)}分（最大 ${S.maxWait}分）</td></tr><tr><th>受付の最大待ち列</th><td>${S.maxQueue}世帯</td></tr><tr><th>要配慮者の適切な配置</th><td>${S.careOK} / ${S.careN}世帯</td></tr><tr><th>残った陣取り</th><td>${S.squatLeft}世帯</td></tr><tr><th>経過時間</th><td>${S.minutes}分</td></tr></table></div></div>
+      <div><table><tr><th>区画で受け入れた人</th><td>${S.placedP}人</td></tr><tr><th>通路で過ごした人</th><td>${S.aisleP}人</td></tr><tr><th>他避難所へ案内</th><td>${S.redirP}人</td></tr><tr><th>平均待ち時間</th><td>${U.f(S.avgWait, 0)}分（最大 ${S.maxWait}分）</td></tr><tr><th>受付の最大待ち列</th><td>${S.maxQueue}世帯</td></tr><tr><th>要配慮者の適切な配置</th><td>${S.careOK} / ${S.careN}世帯</td></tr><tr><th>電源が必要な世帯がコンセント近く</th><td>${S.powN ? `${S.powOK} / ${S.powN}世帯` : '対象なし'}</td></tr><tr><th>経過時間</th><td>${S.minutes}分</td></tr></table></div></div>
       <h3>時系列（緑：区画で受入、赤：通路、橙：受付待ち、青：割当待ち）</h3>
       <img src="${chartImg}" alt="時系列グラフ" class="chart">
       ${simImg ? `<h3>終了時の様子</h3><img src="${simImg}" alt="シミュレーション終了時">` : ''}

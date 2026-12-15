@@ -2,7 +2,7 @@
 /* planner.js — 自動区画割り（最適化モード）と評価（スコア化） */
 
 const PLAN_DEFAULTS = {
-  counts: { care: 6, wheel: 3, infant: 6, family: 12, couple: 15, single: 20, pet: 4 },
+  counts: { care: 6, wheel: 3, power: 2, infant: 6, family: 12, couple: 15, single: 20, pet: 4 },
   perPerson: 3.5, minPerPerson: 2.0, shrinkToFit: true,
   depth: 2.0, maxUnitW: 4.0, wideFactor: 1.5,
   mainAisle: 2.0, subAisle: 1.2, wallAisle: 1.0, maxRun: 20,
@@ -36,7 +36,7 @@ const Planner = {
 
   bedsFor(t, persons, policy) {
     if (policy === 'all') return persons;
-    if (policy === 'priority') return ['care', 'wheel'].includes(t) ? persons : 0;
+    if (policy === 'priority') return isCareT(t) ? persons : 0;
     return 0;
   },
 
@@ -52,7 +52,8 @@ const Planner = {
     const ex = main.side === 'bottom' ? V.w - main.pos - ew : main.pos;
     const exc = ex + ew / 2;
     const keep = state.items.filter((it) => !it.gen);
-    const fixed = keep.filter((it) => itemKind(it) !== 'aisle').map((it) => F.toLocal(it));
+    const fixed = keep.filter((it) => itemKind(it) !== 'aisle' && it.type !== 'power_strip').map((it) => F.toLocal(it));
+    const outletsL = outletPoints(state).map((p) => F.toLocal({ x: p.x, y: p.y, w: 0, h: 0 })); // 電源が必要な世帯はコンセントの近くへ
     const out = [], warnings = [];
     if (small) warnings.push('小さい部屋のため、受付・救護所などの機能スペースはこの部屋に置かず、通路も細めにしました（体育館など別の場所に設けてください）。');
     const add = (type, r, extra = {}) => {
@@ -186,7 +187,7 @@ const Planner = {
             if (!p) continue;
             const cc = U.center(p.r);
             const d = Math.abs(cc.x - exc) + cc.y;
-            const sc = T.far ? -d : d;
+            const sc = T.far ? -d : T.power && outletsL.length ? Math.min(...outletsL.map((q) => rectDist(p.r, q))) * 10 + d * 0.01 : d;
             if (!best || sc < best.sc) best = { sc, b, p };
           }
         }
@@ -246,9 +247,9 @@ const Evaluator = {
     const me = mainEntrance(state); const ep = me ? entrancePoint(me, V) : { x: 0, y: 0 };
     const dist = (u) => U.manhattan(U.center(u), ep);
     const avgAll = units.length ? U.sum(units, dist) / units.length : 0;
-    const careU = units.filter((u) => ['care', 'wheel'].includes(u.props?.hh));
+    const careU = units.filter((u) => isCareT(u.props?.hh));
     const avgCare = careU.length ? U.sum(careU, dist) / careU.length : 0;
-    const careDemand = (o.counts.care | 0) + (o.counts.wheel | 0);
+    const careDemand = U.sum(CARE_TAGS, (t) => o.counts[t] | 0);
     const careRatio = avgAll ? avgCare / avgAll : 1;
 
     const toilets = (o.toiletsAvailable | 0) + count('toilet_booth') + count('toilet_auto');
@@ -260,11 +261,13 @@ const Evaluator = {
     const privPersons = U.sum(units, (u) => (u.props?.partition || pps.some((p) => U.overlapArea(p, u) > 0.5 * u.w * u.h) ? u.props?.persons || 0 : 0));
     const privacy = persons ? privPersons / persons : 0;
 
+    const powU = units.filter((u) => HH_TYPES[u.props?.hh]?.power), ols = outletPoints(state);
+    const powOK = powU.filter((u) => ols.some((q) => rectDist(u, q) <= OUTLET_NEAR)).length;
     const sc = {};
     sc.capacity = { label: '収容', max: 20, v: 20 * capacity };
     sc.space = { label: '居住面積（スフィア）', max: 20, v: 20 * sphereShare };
     sc.aisle = { label: '通路・動線', max: 15, v: aisles.length ? U.clamp(15 * (0.5 * Math.min(1, minAisle / STANDARDS.aisleMin) + 0.5 * recShare) - 3 * blocked.length, 0, 15) : 0 };
-    sc.care = { label: '要配慮者の配置', max: 15, v: careDemand === 0 ? 15 : careU.length === 0 ? 0 : 15 * U.clamp((1.3 - careRatio) / 0.8, 0, 1) * (careU.length / careDemand) };
+    sc.care = { label: '要配慮者の配置', max: 15, v: (careDemand === 0 ? 15 : careU.length === 0 ? 0 : 15 * U.clamp((1.3 - careRatio) / 0.8, 0, 1) * (careU.length / careDemand)) * (powU.length ? 0.6 + 0.4 * powOK / powU.length : 1) };
     sc.facility = { label: '機能スペース', max: 10, v: (has('zone_reception') ? 3 : 0) + (has('zone_medical') ? 2 : 0) + (has('zone_supply') ? 2 : 0) + (has('zone_nursing') && (has('zone_change_f')) ? 3 : has('zone_nursing') || has('zone_change_f') ? 1.5 : 0) };
     sc.sanitation = { label: 'トイレ・入浴', max: 10, v: (perToilet <= toiletStd ? 6 : perToilet <= STANDARDS.toiletShort ? 3 : Number.isFinite(perToilet) ? 6 * STANDARDS.toiletLong / perToilet : 0) + (perShower <= STANDARDS.bathPer ? 4 : Number.isFinite(perShower) ? 4 * STANDARDS.bathPer / perShower : 0) };
     sc.privacy = { label: 'プライバシー', max: 10, v: 10 * privacy };
@@ -279,6 +282,7 @@ const Evaluator = {
     C(blocked.length === 0, false, '通路上の障害物', blocked.length ? `${blocked.length}か所で通路がふさがれています` : 'なし');
     C(overlaps === 0, false, '区画・エリアの重なり', overlaps ? `${overlaps}か所` : 'なし');
     C(careDemand === 0 || (careU.length >= careDemand && careRatio <= 0.8), careU.length > 0, '要介護・車いす世帯を入口近くに配置', careDemand ? `平均距離 ${U.f(avgCare)}m（全体平均 ${U.f(avgAll)}m）` : '対象世帯なし');
+    C(powU.length === 0 || powOK === powU.length, powOK > 0, '電源が必要な世帯（在宅酸素・CPAP等）をコンセントの近くに', powU.length ? (ols.length ? `${powOK} / ${powU.length} 世帯が約${OUTLET_NEAR}m以内` : 'コンセントが設定されていません（①で🔌を置いてください）') : '対象世帯なし');
     C(perToilet <= toiletStd, perToilet <= STANDARDS.toiletShort, `トイレ（${o.phase === 'short' ? '短期 50人/基' : '長期 20人/基'}、女性:男性=3:1）`, `${toilets}基 → ${Number.isFinite(perToilet) ? U.f(perToilet, 0) : '∞'}人/基`);
     C(perShower <= STANDARDS.bathPer, showers > 0, '入浴・シャワー（50人/か所）', `${showers}か所 → ${Number.isFinite(perShower) ? U.f(perShower, 0) : '∞'}人/か所`);
     C(has('zone_reception'), false, '受付', has('zone_reception') ? 'あり' : 'なし');
@@ -292,6 +296,7 @@ const Evaluator = {
     if (capacity < 1) tips.push('収容しきれない世帯があります。教室など別の部屋の開放、通路幅・施設帯の見直しを検討しましょう。');
     if (avgPP < 3.5) tips.push('1人あたり面積がスフィア基準を下回っています。長期化する場合は二次避難所や別室の活用を計画しましょう。');
     if (careDemand && careRatio > 0.8) tips.push('要介護・車いす世帯が入口やトイレから遠い位置にあります。入口近くへ移動しましょう。');
+    if (powU.length && powOK < powU.length) tips.push('電源が必要な世帯がコンセントから離れています。壁のコンセント近くの区画に入れるか、電源タップで延長しましょう（容量に注意）。');
     if (blocked.length) tips.push('通路の上に物や区画があります。避難経路と車いす動線を確保してください。');
     if (perToilet > toiletStd) tips.push(`トイレが不足しています（あと約${Math.max(0, Math.ceil(persons / toiletStd) - toilets)}基）。携帯トイレ・仮設トイレ・トイレカーの手配を。`);
     if (perShower > STANDARDS.bathPer) tips.push(`入浴・シャワーが不足しています（あと約${Math.max(0, Math.ceil(persons / STANDARDS.bathPer) - showers)}か所）。`);
