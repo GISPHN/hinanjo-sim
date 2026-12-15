@@ -109,7 +109,31 @@ const R = {
 
   draw() {
     const v = { ctx: this.ctx, scale: this.scale, ox: this.ox, oy: this.oy, w: this.cw, h: this.ch, dpr: this.dpr };
-    this.render(v, { ui: true, sim: App.mode === 'sim' && App.sim });
+    const sim = App.mode === 'sim' ? App.sim : null;
+    if (sim && sim.shakeUntil > performance.now()) { // 余震：画面を揺らす
+      const a = Math.max(1, Math.round(6 * (sim.shakeUntil - performance.now()) / 2600));
+      v.ox += Math.round((Math.random() * 2 - 1) * a); v.oy += Math.round((Math.random() * 2 - 1) * a);
+      if (!Sim.running) requestAnimationFrame(() => this.draw());
+    }
+    const chaos = App.mode === 'sim' && (App.sim ? App.sim.kind === 'chaos' : App.state.simOpt.scenario === 'evacueesFirst');
+    this.render(v, { ui: true, sim: App.mode === 'sim' && App.sim, hideLayout: chaos });
+    if (sim && Sim.isDark(sim)) this.darkness(v, sim);
+  },
+  /* 停電：画面を暗くし、投光器の周りだけ明るくする */
+  darkness(v, sim) {
+    const c = this._dark || (this._dark = document.createElement('canvas'));
+    c.width = Math.round(v.w * v.dpr); c.height = Math.round(v.h * v.dpr);
+    const d = c.getContext('2d'); d.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    d.fillStyle = 'rgba(5,8,25,0.62)'; d.fillRect(0, 0, v.w, v.h);
+    d.globalCompositeOperation = 'destination-out';
+    for (const p of sim.lights || []) {
+      const x = v.ox + p.x * v.scale, y = v.oy + p.y * v.scale, r = 9 * v.scale;
+      const g = d.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      d.fillStyle = g; d.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    d.globalCompositeOperation = 'source-over';
+    const ctx = v.ctx; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(c, 0, 0); ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    this.label(ctx, `停電中（あと${sim.darkUntil - sim.t}分）${sim.hasLight ? '：投光器で照明を確保' : ''}`, v.w / 2, 22, 14, '#ffec27', true);
   },
 
   /* v: {ctx, scale, ox, oy, w, h, dpr}  opts: {ui, sim} */
@@ -133,7 +157,7 @@ const R = {
       for (let gx = 0; gx <= V.w; gx++) for (let gy = 0; gy <= V.h; gy++) ctx.fillRect(X(gx) - 1, Y(gy) - 1, 2, 2);
     }
     // アイテム
-    const items = [...st.items].sort((a, b) => (CATALOG[a.type]?.layer ?? 4) - (CATALOG[b.type]?.layer ?? 4));
+    const items = [...st.items].filter((it) => !opts.hideLayout || itemKind(it) === 'obstacle').sort((a, b) => (CATALOG[a.type]?.layer ?? 4) - (CATALOG[b.type]?.layer ?? 4));
     for (const it of items) this.drawItem(ctx, it, X, Y, S, s, opts);
     // 壁
     const wall = Math.max(4, Math.round(s * 0.25));
@@ -293,7 +317,7 @@ const R = {
     const hPx = Math.round(V.h * scale + pad * 2);
     const c = document.createElement('canvas'); c.width = widthPx; c.height = hPx;
     const v = { ctx: c.getContext('2d'), scale, ox: pad, oy: pad, w: widthPx, h: hPx, dpr: 1 };
-    this.render(v, { ui: false, sim: withSim && App.sim });
+    this.render(v, { ui: false, sim: withSim && App.sim, hideLayout: withSim && App.sim && App.sim.kind === 'chaos' });
     return c.toDataURL('image/png');
   },
 };
