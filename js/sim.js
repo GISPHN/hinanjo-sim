@@ -1,0 +1,396 @@
+'use strict';
+/* sim.js — 運営シミュレーション（時系列で避難者が到着し、受付→区画への割当を行う） */
+
+const SIM_DEFAULTS = {
+  total: 150, duration: 180, pattern: 'waves', waves: 3, waveInterval: 50,
+  scenario: 'managerFirst', preOccupy: 30, setupPer10: 10, staff: 2, desks: 2, serviceMin: 2,
+  ratio: { care: 8, wheel: 4, infant: 10, family: 22, couple: 20, single: 28, pet: 8 },
+  autoAssign: true, overflow: 'aisle', events: true, maxWait: 60, seed: 7, speed: 5,
+};
+
+const Sim = {
+  running: false, raf: 0, last: 0, acc: 0, selectedHH: null, uiTick: 0,
+
+  create(state) {
+    const o = state.simOpt, V = state.venue;
+    const rnd = U.rng(o.seed | 0 || 1);
+    const me = mainEntrance(state);
+    if (!me) return { error: '出入口がありません。' };
+    const ep = entrancePoint(me, V), inw = entranceInward(me);
+    const unitsSrc = state.items.filter((i) => i.type === 'unit');
+    if (!unitsSrc.length) return { error: '居住区画がありません。②区画最適化で「自動で区画割り」を実行するか、①で居住区画を描いてください。' };
+    const units = unitsSrc.map((u) => ({
+      id: u.id, r: u, cap: u.props?.persons || Math.max(1, Math.floor((u.w * u.h) / 3.5)), tag: u.props?.hh || 'single',
+      occ: null, squat: false, ready: o.scenario !== 'managerFirst', dist: U.manhattan(U.center(u), ep),
+    }));
+    const sortedD = units.map((u) => u.dist).sort((a, b) => a - b);
+    const careThreshold = sortedD[Math.floor(sortedD.length * 0.4)] || 0;
+    const readyOrder = [...units].sort((a, b) => (HH_TYPES[a.tag].priority - HH_TYPES[b.tag].priority) || a.dist - b.dist);
+    const aisles = state.items.filter((i) => i.type === 'aisle' && i.label !== '入口動線');
+    const reception = state.items.find((i) => i.type === 'zone_reception');
+    const waitingZone = state.items.find((i) => i.type === 'zone_waiting');
+    const deskCount = Math.max(1, reception ? state.items.filter((i) => i.type.startsWith('table_') && U.overlapArea(i, reception) > 0.1).length || o.desks : o.desks);
+
+    // 世帯の生成
+    const types = Object.keys(o.ratio).filter((t) => o.ratio[t] > 0);
+    const wsum = U.sum(types, (t) => o.ratio[t]) || 1;
+    const pick = () => { let r = rnd() * wsum; for (const t of types) { r -= o.ratio[t]; if (r <= 0) return t; } return types[types.length - 1] || 'single'; };
+    const hhs = []; let persons = 0;
+    while (persons < o.total) {
+      const t = types.length ? pick() : 'single';
+      const p = HH_TYPES[t].persons;
+      let arrive;
+      if (o.pattern === 'burst') arrive = rnd() * 20;
+      else if (o.pattern === 'waves') arrive = Math.floor(rnd() * Math.max(1, o.waves)) * o.waveInterval + rnd() * 15;
+      else arrive = rnd() * o.duration;
+      hhs.push({ id: 'h' + hhs.length, t, persons: p, arrive: Math.floor(arrive), state: 'future', pos: { ...ep }, target: null, registered: false, unit: null, waitSince: 0, careOK: null });
+      persons += p;
+    }
+    hhs.sort((a, b) => a.arrive - b.arrive);
+
+    const sim = {
+      t: 0, o, rnd, ep, inw, units, readyOrder, careThreshold, aisles, reception, waitingZone,
+      desks: Array.from({ length: deskCount }, () => ({ busy: null, until: 0 })),
+      staff: Array.from({ length: Math.max(0, o.staff) }, () => ({ task: null, until: 0 })),
+      hhs, queue: [], waitAssign: [], log: [], series: [], penalties: 0, haltUntil: -1,
+      maxQueue: 0, finished: false, totalPersons: persons, events: [],
+      hasMedical: state.items.some((i) => i.type === 'zone_medical'),
+      hasSupply: state.items.some((i) => i.type === 'zone_supply'),
+    };
+
+    // 避難者先着：一部の世帯がすでに中にいて場所を陣取っている
+    if (o.scenario === 'evacueesFirst') {
+      const n = Math.round(hhs.length * (o.preOccupy / 100));
+      const pool = [...hhs].sort(() => rnd() - 0.5).slice(0, n);
+      for (const hh of pool) {
+        hh.arrive = 0; hh.squatter = true;
+        const free = units.filter((u) => !u.occ);
+        if (rnd() < 0.72 && free.length) {
+          // 入口に近い場所・壁際が先に取られやすい
+          free.sort((a, b) => a.dist - b.dist);
+          const u = free[Math.floor(Math.pow(rnd(), 2.2) * free.length)];
+          u.occ = hh.id; u.squat = true; hh.unit = u; hh.state = 'squat';
+          hh.pos = this.unitSpot(u, rnd);
+        } else if (aisles.length) {
+          const a = aisles[Math.floor(rnd() * aisles.length)];
+          hh.state = 'squatAisle'; hh.pos = { x: a.x + rnd() * a.w, y: a.y + rnd() * a.h };
+        } else { hh.state = 'future'; hh.squatter = false; }
+      }
+      this.log(sim, `到着時点で ${pool.length} 世帯がすでに避難所内にいて、場所を確保していました。`);
+    } else {
+      this.log(sim, '管理者が先に到着。区画の設営を進めながら受け入れを始めます。');
+    }
+    if (o.events) {
+      const span = Math.max(60, o.duration);
+      sim.events = [
+        { t: 20 + Math.floor(rnd() * (span - 40)), type: 'aftershock', done: false },
+        { t: 15 + Math.floor(rnd() * (span - 30)), type: 'sick', done: false },
+        { t: 30 + Math.floor(rnd() * (span - 30)), type: 'supply', done: false },
+      ];
+    }
+    return sim;
+  },
+
+  unitSpot(u, rnd) { const r = u.r; return { x: r.x + r.w * (0.3 + 0.4 * rnd()), y: r.y + r.h * (0.3 + 0.4 * rnd()) }; },
+  log(sim, msg, kind = 'info') { sim.log.unshift({ t: sim.t, msg, kind }); if (sim.log.length > 200) sim.log.pop(); },
+  hhLabel(hh) { return `${HH_TYPES[hh.t].name.replace(/（.*）/, '')}（${hh.persons}人）`; },
+
+  queueSpot(sim, i) { // 入口の外側に列ができる
+    return { x: sim.ep.x - sim.inw.x * (0.6 + i * 0.55) + (sim.inw.y ? ((i % 2) * 0.4 - 0.2) : 0), y: sim.ep.y - sim.inw.y * (0.6 + i * 0.55) + (sim.inw.x ? ((i % 2) * 0.4 - 0.2) : 0) };
+  },
+  deskSpot(sim, k) {
+    const r = sim.reception;
+    if (r) return { x: r.x + r.w * ((k + 0.5) / sim.desks.length), y: r.y + r.h * 0.5 };
+    return { x: sim.ep.x + sim.inw.x * 1.5 + k * 0.8 * sim.inw.y, y: sim.ep.y + sim.inw.y * 1.5 + k * 0.8 * sim.inw.x };
+  },
+  waitSpot(sim, i) {
+    const z = sim.waitingZone;
+    if (z) { const cols = Math.max(1, Math.floor(z.w / 0.6)); return { x: z.x + 0.3 + (i % cols) * 0.6, y: z.y + 0.3 + Math.floor(i / cols) * 0.6 }; }
+    const base = { x: sim.ep.x + sim.inw.x * 4, y: sim.ep.y + sim.inw.y * 4 };
+    const side = { x: sim.inw.y ? 1 : 0, y: sim.inw.x ? 1 : 0 };
+    return { x: base.x + side.x * (2 + (i % 8) * 0.6) + sim.inw.x * Math.floor(i / 8) * 0.6, y: base.y + side.y * (2 + (i % 8) * 0.6) + sim.inw.y * Math.floor(i / 8) * 0.6 };
+  },
+
+  wantTags(t) { return ['care', 'wheel'].includes(t) ? ['care', 'wheel'] : t === 'infant' ? ['infant'] : t === 'pet' ? ['pet'] : GENERAL_TAGS; },
+
+  bestUnit(sim, hh, waited) {
+    const want = this.wantTags(hh.t);
+    let best = null;
+    for (const u of sim.units) {
+      if (!u.ready || u.occ) continue;
+      let crowd = 0;
+      if (u.cap < hh.persons) { if (u.cap === hh.persons - 1 && waited >= sim.o.maxWait * 0.5) crowd = 1; else continue; }
+      const match = want.includes(u.tag);
+      let s = 0;
+      if (!match) {
+        if (['care', 'wheel'].includes(u.tag) && !['care', 'wheel'].includes(hh.t)) { if (waited < 45) continue; s += 120; }
+        else { if (waited < 20) continue; s += 50; }
+      }
+      s += (u.cap - hh.persons) * 3 + crowd * 80;
+      s += ['care', 'wheel'].includes(hh.t) ? u.dist * 0.8 : u.dist * 0.05;
+      if (!best || s < best.s) best = { u, s, crowd };
+    }
+    return best;
+  },
+
+  canEverFit(sim, hh) { return sim.units.some((u) => !u.occ && u.cap >= hh.persons - 1); },
+
+  assign(sim, hh, u, manual) {
+    u.occ = hh.id; hh.unit = u; hh.state = 'walk'; hh.target = this.unitSpot(u, sim.rnd); hh.placedAt = sim.t;
+    sim.waitAssign = sim.waitAssign.filter((x) => x !== hh);
+    const careT = ['care', 'wheel'].includes(hh.t);
+    if (careT) hh.careOK = ['care', 'wheel'].includes(u.tag) || u.dist <= sim.careThreshold;
+    if (u.cap < hh.persons) { hh.crowded = true; this.log(sim, `${this.hhLabel(hh)} を定員より狭い区画に入れました（詰め込み）。`, 'warn'); }
+    if (careT && !hh.careOK) this.log(sim, `${this.hhLabel(hh)} が入口から遠い区画になりました。`, 'warn');
+    if (hh.t === 'pet' && u.tag !== 'pet') { sim.penalties += 1; this.log(sim, 'ペット同伴世帯が一般の居住エリアに入り、苦情が出ています。', 'warn'); }
+    if (!careT && ['care', 'wheel'].includes(u.tag)) this.log(sim, `要配慮者用の区画を ${HH_TYPES[hh.t].name} に使いました。`, 'warn');
+    if (manual) this.log(sim, `${this.hhLabel(hh)} を区画に案内しました。`);
+  },
+
+  overflow(sim, hh, how) {
+    sim.waitAssign = sim.waitAssign.filter((x) => x !== hh);
+    if (how === 'aisle' && sim.aisles.length) {
+      const a = sim.aisles[Math.floor(sim.rnd() * sim.aisles.length)];
+      hh.state = 'aisle'; hh.target = { x: a.x + sim.rnd() * a.w, y: a.y + sim.rnd() * a.h }; hh.placedAt = sim.t;
+      this.log(sim, `空き区画がなく、${this.hhLabel(hh)} が通路で過ごすことになりました。`, 'bad');
+    } else {
+      hh.state = 'redirect'; hh.target = { ...sim.ep }; hh.placedAt = sim.t;
+      this.log(sim, `${this.hhLabel(hh)} を他の避難所へ案内しました。`, 'bad');
+    }
+  },
+
+  stepMinute(sim) {
+    if (sim.finished) return;
+    const o = sim.o;
+    sim.t += 1;
+    const t = sim.t;
+    // 区画の設営（管理者先着）
+    if (o.scenario === 'managerFirst') {
+      const n = Math.min(sim.readyOrder.length, Math.floor((t * o.setupPer10) / 10));
+      for (let i = 0; i < n; i++) sim.readyOrder[i].ready = true;
+    }
+    // 到着
+    for (const hh of sim.hhs) if (hh.state === 'future' && hh.arrive <= t) { hh.state = 'queue'; hh.arrivedAt = t; sim.queue.push(hh); }
+    // イベント
+    for (const ev of sim.events) if (!ev.done && ev.t <= t) {
+      ev.done = true;
+      if (ev.type === 'aftershock') { sim.haltUntil = t + 10; this.log(sim, '余震発生！ 安全確認のため受付を10分間停止します。', 'bad'); }
+      if (ev.type === 'sick') { if (sim.hasMedical) this.log(sim, '体調不良者が発生。救護所で対応しました。', 'good'); else { sim.penalties += 4; this.log(sim, '体調不良者が発生。救護スペースがなく対応が遅れました。', 'bad'); } }
+      if (ev.type === 'supply') { if (sim.hasSupply) this.log(sim, '支援物資が到着。物資配布所で配布を始めました。', 'good'); else { sim.penalties += 3; this.log(sim, '支援物資が到着しましたが、配布場所がなく混乱しています。', 'bad'); } }
+    }
+    // 受付
+    sim.desks.forEach((d, k) => {
+      if (d.busy && d.until <= t) {
+        const hh = d.busy; d.busy = null; hh.registered = true; hh.state = 'wait'; hh.waitSince = t; sim.waitAssign.push(hh);
+      }
+      if (!d.busy && t >= sim.haltUntil && sim.queue.length) {
+        const hh = sim.queue.shift();
+        d.busy = hh; d.until = t + o.serviceMin + (['care', 'wheel'].includes(hh.t) ? 2 : 0) + (hh.t === 'pet' ? 1 : 0);
+        hh.state = 'desk'; hh.target = this.deskSpot(sim, k);
+      }
+    });
+    // 割当
+    sim.waitAssign.sort((a, b) => HH_TYPES[a.t].priority - HH_TYPES[b.t].priority || a.waitSince - b.waitSince);
+    for (const hh of [...sim.waitAssign]) {
+      const waited = t - hh.waitSince;
+      if (o.autoAssign) {
+        const b = this.bestUnit(sim, hh, waited);
+        if (b) { this.assign(sim, hh, b.u, false); continue; }
+      }
+      const allReady = sim.units.every((u) => u.ready);
+      const limit = o.autoAssign ? o.maxWait : o.maxWait * 2;
+      if (waited >= limit && (allReady || waited >= limit * 1.5) && !sim.units.some((u) => u.ready && !u.occ && u.cap >= hh.persons - 1)) this.overflow(sim, hh, o.overflow);
+      else if (waited >= limit * 2.5 && !this.canEverFit(sim, hh)) this.overflow(sim, hh, o.overflow);
+    }
+    // スタッフ：陣取りへの声かけ
+    for (const st of sim.staff) {
+      if (st.task && st.until <= t) {
+        const hh = st.task; st.task = null; hh.busyTask = false;
+        if (sim.rnd() < 0.75) {
+          hh.registered = true;
+          if (hh.state === 'squatAisle') {
+            hh.state = 'wait'; hh.waitSince = t; hh.target = null; sim.waitAssign.push(hh);
+            this.log(sim, `通路にいた ${this.hhLabel(hh)} が名簿登録し、区画への移動に同意しました。`, 'good');
+          } else if (hh.state === 'squat') {
+            const u = hh.unit; const mismatch = this.squatMismatch(hh);
+            if (mismatch) {
+              const b = this.bestUnit(sim, hh, 999);
+              if (b) { u.occ = null; u.squat = false; hh.state = 'wait'; this.assign(sim, hh, b.u, false); this.log(sim, `${this.hhLabel(hh)} が適切な区画へ移動してくれました。`, 'good'); }
+              else { u.squat = false; hh.state = 'placed'; this.log(sim, `${this.hhLabel(hh)} は名簿登録。移動先がないため現在の場所に留まります。`); }
+            } else { u.squat = false; hh.state = 'placed'; hh.placedAt = t; this.log(sim, `${this.hhLabel(hh)} が名簿登録しました。`, 'good'); }
+          }
+        } else { hh.cooldown = t + 15; this.log(sim, `${this.hhLabel(hh)} に移動をお願いしましたが、断られました。`, 'warn'); }
+      }
+    }
+    if (o.autoAssign) {
+      for (const st of sim.staff) {
+        if (st.task) continue;
+        const target = sim.hhs.find((h) => h.state === 'squatAisle' && !h.busyTask && !(h.cooldown > t))
+          || sim.hhs.find((h) => h.state === 'squat' && !h.busyTask && !(h.cooldown > t));
+        if (target) this.startTask(sim, st, target);
+      }
+    }
+    // 移動完了の処理
+    for (const hh of sim.hhs) if (hh.state === 'walk' && hh.target && U.manhattan(hh.pos, hh.target) < 0.2) hh.state = 'placed';
+    sim.maxQueue = Math.max(sim.maxQueue, sim.queue.length);
+    if (t % 5 === 0) sim.series.push({ t, queue: sim.queue.length, wait: sim.waitAssign.length, placed: U.sum(sim.hhs.filter((h) => ['placed', 'walk', 'squat'].includes(h.state)), (h) => h.persons), aisle: U.sum(sim.hhs.filter((h) => ['aisle', 'squatAisle'].includes(h.state)), (h) => h.persons) });
+    // 終了判定
+    const lastArr = Math.max(...sim.hhs.map((h) => h.arrive));
+    const busy = sim.desks.some((d) => d.busy) || sim.queue.length || sim.waitAssign.length;
+    if ((t > lastArr && !busy && !sim.staff.some((s) => s.task) && !sim.hhs.some((h) => h.state === 'squatAisle' && !(h.cooldown > t + 100))) || t >= Math.max(o.duration, lastArr) + 240) {
+      sim.finished = true; this.log(sim, 'シミュレーション終了。結果を確認しましょう。', 'good');
+    }
+  },
+
+  squatMismatch(hh) { const u = hh.unit; if (!u) return false; return (['care', 'wheel'].includes(u.tag) && !['care', 'wheel'].includes(hh.t)) || u.cap < hh.persons || (hh.t === 'pet' && u.tag !== 'pet'); },
+
+  startTask(sim, st, hh) { st.task = hh; st.until = sim.t + 6; hh.busyTask = true; },
+
+  /* 手動操作 */
+  onClick(m) {
+    const sim = App.sim; if (!sim) return;
+    // 陣取り世帯をクリック → 声かけ
+    const near = sim.hhs.find((h) => (h.state === 'squatAisle' || (h.state === 'squat')) && Math.hypot(h.pos.x - m.x, h.pos.y - m.y) < 0.8);
+    if (near && !this.selectedHH) {
+      if (near.busyTask) { UI.toast('すでに声かけ中です'); return; }
+      const st = sim.staff.find((s) => !s.task);
+      if (!st) { UI.toast('手の空いているスタッフがいません'); return; }
+      this.startTask(sim, st, near); UI.toast('スタッフが声かけに向かいました'); R.draw(); return;
+    }
+    if (this.selectedHH) {
+      const hh = sim.hhs.find((h) => h.id === this.selectedHH);
+      const u = sim.units.find((u) => U.inside(m, u.r));
+      if (!hh || hh.state !== 'wait') { this.selectedHH = null; UI.updateSim(true); return; }
+      if (!u) { UI.toast('区画をクリックしてください'); return; }
+      if (!u.ready) { UI.toast('この区画はまだ設営中です'); return; }
+      if (u.occ) { UI.toast('この区画は使用中です'); return; }
+      if (u.cap < hh.persons - 1) { UI.toast('この区画は狭すぎます'); return; }
+      this.assign(sim, hh, u, true); this.selectedHH = null; UI.updateSim(true); R.draw();
+    }
+  },
+
+  /* ループ */
+  start() {
+    if (!App.sim) { const s = this.create(App.state); if (s.error) { UI.toast(s.error, 4000); return; } App.sim = s; App.simResult = null; }
+    if (App.sim.finished) return;
+    this.running = true; this.last = performance.now(); this.acc = 0;
+    cancelAnimationFrame(this.raf); this.raf = requestAnimationFrame((n) => this.loop(n));
+    UI.updateSim(true);
+  },
+  pause() { this.running = false; UI.updateSim(true); },
+  reset() { this.running = false; cancelAnimationFrame(this.raf); App.sim = null; App.simResult = null; this.selectedHH = null; R.draw(); UI.updateSim(true); },
+  stepOnce() { if (!App.sim) { const s = this.create(App.state); if (s.error) { UI.toast(s.error, 4000); return; } App.sim = s; } for (let i = 0; i < 5; i++) this.stepMinute(App.sim); this.moveAgents(App.sim, 999); this.afterStep(); },
+  loop(now) {
+    const sim = App.sim; if (!sim || !this.running) return;
+    const dt = Math.min(0.1, (now - this.last) / 1000); this.last = now;
+    const gm = dt * (App.state.simOpt.speed || 5);
+    this.acc += gm;
+    while (this.acc >= 1 && !sim.finished) { this.stepMinute(sim); this.acc -= 1; }
+    this.moveAgents(sim, gm);
+    this.afterStep();
+    if (this.running && !sim.finished) this.raf = requestAnimationFrame((n) => this.loop(n));
+  },
+  afterStep() {
+    const sim = App.sim;
+    if (sim.finished) { this.running = false; App.simResult = this.results(sim); }
+    if (App.mode === 'sim') { R.draw(); this.uiTick++; if (this.uiTick % 6 === 0 || sim.finished) UI.updateSim(sim.finished); }
+  },
+  moveAgents(sim, gm) {
+    for (const hh of sim.hhs) {
+      if (!hh.target) continue;
+      const sp = (['care', 'wheel'].includes(hh.t) ? 18 : 40) * gm; // m / ゲーム分
+      const dx = hh.target.x - hh.pos.x, dy = hh.target.y - hh.pos.y, d = Math.hypot(dx, dy);
+      if (d <= sp || d < 0.01) { hh.pos = { ...hh.target }; if (hh.state === 'redirect') hh.state = 'gone'; }
+      else { hh.pos.x += (dx / d) * sp; hh.pos.y += (dy / d) * sp; }
+    }
+    sim.queue.forEach((hh, i) => { hh.target = this.queueSpot(sim, i); });
+    sim.waitAssign.forEach((hh, i) => { if (hh.state === 'wait') hh.target = this.waitSpot(sim, i); });
+  },
+
+  drawOverlay(ctx, X, Y, S, s) {
+    const sim = App.sim; if (!sim) return;
+    const px = U.clamp(Math.floor(s / 10), 1, 4);
+    for (const u of sim.units) {
+      const x = X(u.r.x), y = Y(u.r.y), w = S(u.r.w), h = S(u.r.h);
+      if (!u.ready) {
+        ctx.fillStyle = 'rgba(40,40,40,0.45)'; ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = 'rgba(255,236,39,0.6)';
+        for (let i = -h; i < w; i += 8) ctx.fillRect(x + Math.max(0, i), y + Math.max(0, -i), 2, 2);
+      } else if (u.occ) {
+        const hh = sim.hhs.find((q) => q.id === u.occ);
+        ctx.fillStyle = R.alpha(HH_TYPES[hh?.t || 'single'].color, 0.35); ctx.fillRect(x, y, w, h);
+        if (u.squat) { ctx.strokeStyle = '#ff7f11'; ctx.lineWidth = 3; ctx.setLineDash([5, 3]); ctx.strokeRect(x + 2, y + 2, w - 4, h - 4); ctx.setLineDash([]); }
+      } else if (this.selectedHH) {
+        const hh = sim.hhs.find((q) => q.id === this.selectedHH);
+        if (hh && u.cap >= hh.persons - 1) { const ok = this.wantTags(hh.t).includes(u.tag); ctx.strokeStyle = ok ? '#00e436' : '#ffec27'; ctx.lineWidth = 2; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4); }
+      }
+    }
+    for (const hh of sim.hhs) {
+      if (['future', 'gone'].includes(hh.state)) continue;
+      const T = HH_TYPES[hh.t];
+      const cx = X(hh.pos.x), cy = Y(hh.pos.y);
+      if (hh.state === 'squat' || hh.state === 'squatAisle') {
+        ctx.fillStyle = '#ff7f11'; ctx.fillRect(cx - 7 * px / 2 - 2, cy - 9 * px / 2 - 2, 7 * px + 4, 9 * px + 4);
+      }
+      if (hh.id === this.selectedHH) { ctx.fillStyle = '#ffec27'; ctx.fillRect(cx - 7 * px / 2 - 3, cy - 9 * px / 2 - 3, 7 * px + 6, 9 * px + 6); }
+      R.sprite(ctx, T.sprite, cx, cy, px, T.color);
+      if (hh.state === 'aisle') { ctx.fillStyle = '#ff004d'; ctx.fillRect(cx + 4 * px, cy - 6 * px, 2 * px, 4 * px); ctx.fillRect(cx + 4 * px, cy - px, 2 * px, px); }
+      if (hh.busyTask) R.label(ctx, '…', cx, cy - 7 * px, 12, '#ffec27', true);
+    }
+    // 時計
+    const hhmm = `${String(Math.floor(sim.t / 60)).padStart(2, '0')}:${String(sim.t % 60).padStart(2, '0')}`;
+    ctx.fillStyle = 'rgba(26,28,44,0.85)'; ctx.fillRect(8, 8, 170, 26);
+    R.label(ctx, `発災後 ${hhmm}  ${sim.t < sim.haltUntil ? '受付停止中' : ''}`, 93, 21, 13, '#ffec27', false);
+  },
+
+  results(sim) {
+    const hhs = sim.hhs, total = sim.totalPersons;
+    const placed = hhs.filter((h) => ['placed', 'walk', 'squat'].includes(h.state));
+    const placedP = U.sum(placed, (h) => h.persons);
+    const aisleP = U.sum(hhs.filter((h) => ['aisle', 'squatAisle'].includes(h.state)), (h) => h.persons);
+    const redirP = U.sum(hhs.filter((h) => ['redirect', 'gone'].includes(h.state)), (h) => h.persons);
+    const waits = hhs.filter((h) => h.arrivedAt != null && h.placedAt != null).map((h) => h.placedAt - h.arrivedAt);
+    const avgWait = waits.length ? U.sum(waits, (x) => x) / waits.length : 0;
+    const maxWait = waits.length ? Math.max(...waits) : 0;
+    const care = hhs.filter((h) => ['care', 'wheel'].includes(h.t));
+    const careOK = care.filter((h) => h.careOK === true || (h.state === 'squat' && h.unit && h.unit.dist <= sim.careThreshold)).length;
+    const squatLeft = hhs.filter((h) => h.state === 'squat' || h.state === 'squatAisle').length;
+    const squatAisleLeft = hhs.filter((h) => h.state === 'squatAisle').length;
+    const registered = hhs.filter((h) => h.registered).length;
+    const crowded = hhs.filter((h) => h.crowded).length;
+    const sc = {
+      wait: { label: '待ち時間', max: 20, v: 20 * U.clamp((90 - avgWait) / 75, 0, 1) },
+      shelter: { label: '屋内での受け入れ', max: 25, v: U.clamp(25 * (placedP / total) - 15 * (aisleP / total), 0, 25) },
+      care: { label: '要配慮者への対応', max: 20, v: care.length ? 20 * careOK / care.length : 20 },
+      order: { label: '通路・秩序の確保', max: 15, v: U.clamp(15 - squatAisleLeft * 3 - aisleP * 0.3 - crowded, 0, 15) },
+      registry: { label: '名簿登録', max: 10, v: 10 * registered / hhs.length },
+      events: { label: 'トラブル対応', max: 10, v: U.clamp(10 - sim.penalties, 0, 10) },
+    };
+    const totalScore = U.clamp(Math.round(U.sum(Object.values(sc), (x) => x.v)), 0, 100);
+    const grade = totalScore >= 90 ? 'S' : totalScore >= 80 ? 'A' : totalScore >= 65 ? 'B' : totalScore >= 50 ? 'C' : 'D';
+    const tips = [];
+    if (avgWait > 30) tips.push('待ち時間が長くなっています。受付机を増やす、事前に区画を設営しておく、受付票を事前配布するなどを検討しましょう。');
+    if (aisleP > 0) tips.push('通路で過ごす人が出ました。予備スペースや別室（教室等）の開放計画を立てておきましょう。');
+    if (care.length && careOK < care.length) tips.push('要配慮者が適切な区画に入れなかったケースがあります。要配慮者用区画を先に設営・確保しておきましょう。');
+    if (squatLeft > 0) tips.push('自己判断で場所を確保した世帯が残っています。開設前に入口で待機してもらい、レイアウト図に沿って誘導する運用が有効です。');
+    if (sim.penalties > 0) tips.push('救護所・物資配布所など、トラブル時に必要な機能スペースを事前に配置しましょう。');
+    return { sc, total: totalScore, grade, totalPersons: total, households: hhs.length, placedP, aisleP, redirP, avgWait, maxWait, maxQueue: sim.maxQueue, careN: care.length, careOK, squatLeft, registered, crowded, penalties: sim.penalties, minutes: sim.t, tips, series: sim.series, log: sim.log };
+  },
+
+  chart(canvas, series) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d'); const W = canvas.width, H = canvas.height;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#1a1c2c'; ctx.fillRect(0, 0, W, H);
+    if (!series.length) { R.label(ctx, 'データなし', W / 2, H / 2, 12, '#c2c3c7'); return; }
+    const maxT = series[series.length - 1].t, maxP = Math.max(1, ...series.map((p) => p.placed + p.aisle)), maxQ = Math.max(1, ...series.map((p) => Math.max(p.queue, p.wait)));
+    const pl = 26, pb = 16;
+    ctx.fillStyle = '#333c57'; for (let i = 0; i <= 4; i++) ctx.fillRect(pl, Math.round(4 + (H - pb - 4) * i / 4), W - pl - 4, 1);
+    const line = (key, max, color) => {
+      ctx.fillStyle = color;
+      for (const p of series) { const x = pl + Math.round((W - pl - 6) * p.t / Math.max(1, maxT)); const y = Math.round(H - pb - (H - pb - 6) * p[key] / max); ctx.fillRect(x - 1, y - 1, 3, 3); }
+    };
+    line('placed', maxP, '#00e436'); line('aisle', maxP, '#ff004d'); line('queue', maxQ, '#ffa300'); line('wait', maxQ, '#29adff');
+    ctx.font = `10px ${FONT}`; ctx.fillStyle = '#c2c3c7'; ctx.textAlign = 'left'; ctx.fillText(`${maxT}分`, W - 34, H - 4); ctx.fillText('0', pl - 10, H - 4);
+  },
+};
