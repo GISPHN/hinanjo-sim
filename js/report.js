@@ -39,7 +39,20 @@ const Report = {
       <h3>必要な資機材（概算）</h3>
       <table><tr><th>品目</th><th>数量</th></tr>${E.equip.filter((e) => e[1] > 0).map((e) => `<tr><td>${U.esc(e[0])}</td><td>${e[1]} ${e[2]}</td></tr>`).join('') || '<tr><td colspan="2">なし</td></tr>'}</table>
       ${E.tips.length ? `<h3>改善の提案</h3><ul>${E.tips.map((t) => `<li>${U.esc(t)}</li>`).join('')}</ul>` : ''}
-      ${S ? `
+      ${S && S.kind === 'chaos' ? `
+      <h2 class="pb">4. 運営シミュレーション（避難者が先に到着）　<span class="badge">${S.total}点 / ランク ${S.grade}</span></h2>
+      <p>体育館の寸法・出入口・固定物だけが決まった状態で、避難者がばらばらに場所を陣取っているところから、管理者が一人ずつ声をかけて整理しました。最後の配置を、属性に応じた理想の区画割りと比べて採点しています。</p>
+      <table><tr><th>到着パターン</th><td>${patName}</td></tr>
+      <tr><th>避難者</th><td>${S.households}世帯・${S.totalPersons}人（最初から中にいた世帯 ${S.preInside}）</td></tr>
+      <tr><th>条件</th><td>話を聞いてくれやすい人 ${so.coop}%、声かけスタッフ ${so.staff}人、あとから来た人：${so.holdAtEntrance ? '入口で待ってもらい案内' : '自分で場所を確保'}</td></tr></table>
+      <div class="cols"><div>${scoreTable(S.sc)}</div>
+      <div><table><tr><th>整理度（理想との一致）</th><td>${S.matchPct}%</td></tr><tr><th>理想の通路の空き</th><td>${S.aisleFreePct}%</td></tr><tr><th>声かけ回数</th><td>${S.requests}回（承諾 ${S.accepts}・拒否 ${S.refusals}）</td></tr><tr><th>場所の重なり</th><td>${S.overlaps}か所</td></tr><tr><th>場所が未確定の世帯</th><td>${S.unsettled}世帯</td></tr><tr><th>理想の1人あたり面積</th><td>${U.f(S.idealPerPerson, 2)} ㎡</td></tr><tr><th>経過時間</th><td>${S.minutes}分</td></tr></table></div></div>
+      <h3>整理度の推移（緑：避難所内、赤：理想の通路上、橙：入口待ち）</h3>
+      <img src="${chartImg}" alt="時系列グラフ" class="chart">
+      ${simImg ? `<h3>終了時の配置（点線＝理想の区画、枠色 緑＝理想どおり／黄＝一部ずれ／赤＝大きくずれ）</h3><img src="${simImg}" alt="終了時の配置">` : ''}
+      ${S.tips.length ? `<h3>運営上の改善点</h3><ul>${S.tips.map((t) => `<li>${U.esc(t)}</li>`).join('')}</ul>` : ''}
+      <h3>声かけの記録（抜粋）</h3><ul class="log">${S.log.slice().reverse().filter((l) => l.kind !== 'info').slice(0, 40).map((l) => `<li>${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(l.t % 60).padStart(2, '0')}　${U.esc(l.msg)}</li>`).join('')}</ul>` : ''}
+      ${S && S.kind !== 'chaos' ? `
       <h2 class="pb">4. 運営シミュレーション　<span class="badge">${S.total}点 / ランク ${S.grade}</span></h2>
       <table><tr><th>シナリオ</th><td>${scenName}${so.scenario === 'evacueesFirst' ? `（先着 ${so.preOccupy}%）` : `（設営 ${so.setupPer10}区画/10分）`}</td></tr>
       <tr><th>到着パターン</th><td>${patName}</td></tr>
