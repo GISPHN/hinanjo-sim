@@ -475,7 +475,7 @@ const UI = {
       const db = this.right.querySelector('#chDesel'); if (db) db.onclick = () => { Chaos.selected = null; R.preview = null; this.updateSim(true); R.draw(); };
     }
     const wl = sim.hhs.filter((h) => h.state === 'waiting');
-    if (this.setHTML(this.right.querySelector('#chWait'), wl.length && !sim.finished ? `${this.waitHead(wl, '入口で待っている世帯')}<p class="hint small">クリックで選択（一覧はスクロールできます）</p><div class="cards scroll">${wl.map((h) => `<button class="hhcard ${h.id === Chaos.selected ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>` : '')) {
+    if (this.setHTML(this.right.querySelector('#chWait'), wl.length && !sim.finished ? `${this.waitHead(wl, '入口で待っている世帯')}<p class="hint small">クリックで選択（一覧はスクロールできます）</p><div class="cards scroll">${wl.map((h) => `<button class="hhcard ${h.id === Chaos.selected ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち${h.busy ? '・案内中' : ''}</small></span></button>`).join('')}</div>` : '')) {
       this.drawLegendIcons(this.right);
       this.right.querySelectorAll('#chWait .hhcard').forEach((b) => b.onclick = () => { Chaos.selected = b.dataset.h; Chaos.tool = 'select'; SimItems.clear(); this.updateSim(); R.draw(); });
     }

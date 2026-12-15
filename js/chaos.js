@@ -435,6 +435,15 @@ const Chaos = {
       if (hh.pending) { const d = hh.pending; ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(X(d.x), Y(d.y), S(d.w), S(d.h)); ctx.beginPath(); ctx.moveTo(X(r.x + r.w / 2), Y(r.y + r.h / 2)); ctx.lineTo(X(d.x + d.w / 2), Y(d.y + d.h / 2)); ctx.stroke(); ctx.setLineDash([]); }
     }
     SimItems.draw(ctx, X, Y, S, s, sim);
+    // 入口で待っている人の案内先（スタッフが案内している間は点線で確保し、薄い線でつなぐ）
+    for (const hh of sim.hhs) {
+      if (hh.state !== 'waiting' || !hh.pending) continue;
+      const d = hh.pending, x = X(d.x), y = Y(d.y), w = S(d.w), h = S(d.h), col = HH_TYPES[hh.t].color;
+      ctx.fillStyle = R.alpha(col, 0.18); ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x, y, w, h);
+      ctx.strokeStyle = 'rgba(255,236,39,0.55)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(hh.pos.x), Y(hh.pos.y)); ctx.lineTo(x + w / 2, y + h / 2); ctx.stroke(); ctx.setLineDash([]);
+      if (h > 14 && w > 30) R.label(ctx, '案内先', x + w / 2, y + h / 2, 10, '#1a1c2c', false, w - 2);
+    }
     const pxB = px;
     // 人
     for (const hh of sim.hhs) {

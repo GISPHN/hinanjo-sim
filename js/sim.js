@@ -363,7 +363,13 @@ const Sim = {
         if (hh && u.cap >= hh.persons - 1) { const ok = this.wantTags(hh.t).includes(u.tag); ctx.strokeStyle = ok ? '#00e436' : '#ffec27'; ctx.lineWidth = 2; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4); }
       }
       if (u.occ && u.occ === this.selectedHH) { ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 3; ctx.setLineDash([4, 3]); ctx.strokeRect(x - 2, y - 2, w + 4, h + 4); ctx.setLineDash([]); }
-      if (u.pending) { ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x + 3, y + 3, w - 6, h - 6); ctx.setLineDash([]); }
+      if (u.pending) {
+        ctx.strokeStyle = '#ffec27'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
+        const ph = sim.hhs.find((q) => q.id === u.pending); // 移動をお願いしている人から移動先へ薄い線
+        if (ph) { ctx.strokeStyle = 'rgba(255,236,39,0.55)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(ph.pos.x), Y(ph.pos.y)); ctx.lineTo(x + w / 2, y + h / 2); ctx.stroke(); }
+        ctx.setLineDash([]);
+        if (h > 14 && w > 30) R.label(ctx, '移動先', x + w / 2, y + h / 2, 10, '#1a1c2c', false, w - 2);
+      }
     }
     SimItems.draw(ctx, X, Y, S, s, sim);
     for (const hh of sim.hhs) {
