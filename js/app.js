@@ -302,7 +302,13 @@ const UI = {
         <label class="card"><input type="radio" name="scen" value="managerFirst"><b>管理者が先に到着</b><small>区画を設営しながら受け入れる</small></label>
         <label class="card"><input type="radio" name="scen" value="evacueesFirst"><b>避難者が先に到着</b><small>着いたら既に場所が陣取られている</small></label>
       </div>
-      <label id="preOcc">先に入っている人の割合 <b data-out="simOpt.preOccupy"></b>%<input type="range" min="0" max="80" step="5" data-bind="simOpt.preOccupy"></label>
+      <div id="chaosOpts">
+        <p class="small">②の区画割りは使いません。体育館の大きさ・出入口・固定物だけが決まった状態で、避難者がばらばらに場所を取っています。</p>
+        <label>最初から中にいる人の割合 <b data-out="simOpt.preOccupy"></b>%<input type="range" min="0" max="100" step="5" data-bind="simOpt.preOccupy"></label>
+        <label>話を聞いてくれやすい人の割合 <b data-out="simOpt.coop"></b>%<input type="range" min="10" max="95" step="5" data-bind="simOpt.coop"></label>
+        <label class="chk"><input type="checkbox" data-bind="simOpt.holdAtEntrance"> あとから来た人は入口で待ってもらう（自分で案内する）</label>
+        <label>声かけスタッフ <b data-out="simOpt.staff"></b>人<input type="range" min="1" max="10" step="1" data-bind="simOpt.staff"></label>
+      </div>
       <label id="setupRate">区画の設営スピード <b data-out="simOpt.setupPer10"></b>区画/10分<input type="range" min="2" max="40" step="1" data-bind="simOpt.setupPer10"></label>
       <div class="step"><span class="num">2</span>避難者の来かた</div>
       <label>避難者の総数 <b data-out="simOpt.total"></b>人<input type="range" min="20" max="600" step="10" data-bind="simOpt.total"></label>
@@ -327,24 +333,28 @@ const UI = {
         <label>入りきらない時<select data-bind="simOpt.overflow"><option value="aisle">通路でも受け入れる</option><option value="redirect">他の避難所へ案内する</option></select></label>
         <label class="chk"><input type="checkbox" data-bind="simOpt.events"> 余震・体調不良などのイベントを起こす</label>
       </details>
-      <label class="chk big"><input type="checkbox" data-bind="simOpt.autoAssign"> おまかせ割当（オフにすると自分で案内）</label>
+      <label class="chk big" id="autoOpt"><input type="checkbox" data-bind="simOpt.autoAssign"> おまかせ割当（オフにすると自分で案内）</label>
       <div class="simctl">
         <button id="sStart" class="btn big">▶ スタート</button>
         <button id="sPause" class="btn">⏸</button>
         <button id="sStep" class="btn" title="5分すすめる">⏭5分</button>
         <button id="sReset" class="btn">↺</button>
       </div>
-      <label>はやさ <b data-out="simOpt.speed"></b>分/秒<input type="range" min="1" max="30" step="1" data-bind="simOpt.speed"></label>`;
+      <label>はやさ<select data-bind="simOpt.speed">
+        <option value="0.0166667">実時間（ゲームの1分＝60秒）</option><option value="0.1">ゆっくり（1分＝10秒）</option><option value="0.25">1分＝4秒</option><option value="0.5">1分＝2秒</option>
+        <option value="1">ふつう（1分＝1秒）</option><option value="2">2倍（1秒で2分）</option><option value="5">5倍（1秒で5分）</option><option value="10">10倍</option><option value="30">30倍</option>
+      </select></label>`;
     const o = App.state.simOpt;
     const sync = () => {
       this.left.querySelectorAll('input[name=scen]').forEach((r) => { r.checked = r.value === o.scenario; r.closest('.card').classList.toggle('active', r.checked); });
       this.left.querySelectorAll('input[name=pat]').forEach((r) => { r.checked = r.value === o.pattern; });
-      this.left.querySelector('#preOcc').style.display = o.scenario === 'evacueesFirst' ? '' : 'none';
+      this.left.querySelector('#chaosOpts').style.display = o.scenario === 'evacueesFirst' ? '' : 'none';
+      this.left.querySelector('#autoOpt').style.display = o.scenario === 'evacueesFirst' ? 'none' : '';
       this.left.querySelector('#setupRate').style.display = o.scenario === 'managerFirst' ? '' : 'none';
       this.left.querySelector('#waveOpts').style.display = o.pattern === 'waves' ? '' : 'none';
       this.left.querySelector('#durOpt').style.display = o.pattern === 'steady' ? '' : 'none';
     };
-    this.left.querySelectorAll('input[name=scen]').forEach((r) => r.onchange = () => { o.scenario = r.value; Store.save(); sync(); Sim.reset(); });
+    this.left.querySelectorAll('input[name=scen]').forEach((r) => r.onchange = () => { o.scenario = r.value; Store.save(); sync(); Sim.reset(); R.draw(); });
     this.left.querySelectorAll('input[name=pat]').forEach((r) => r.onchange = () => { o.pattern = r.value; Store.save(); sync(); Sim.reset(); });
     this.bind(this.left, (path) => { if (!['simOpt.speed', 'simOpt.autoAssign'].includes(path)) { if (!Sim.running) Sim.reset(); } else this.updateSim(true); });
     sync();
@@ -355,14 +365,99 @@ const UI = {
     this.updateSim(true);
   },
 
+  setHTML(el, html) { if (el && el.__h !== html) { el.innerHTML = html; el.__h = html; return true; } return false; },
+  drawLegendIcons(root) { root.querySelectorAll('canvas[data-lg]').forEach((c) => { if (c.__d) return; c.__d = 1; const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; R.sprite(ctx, c.dataset.lg, 9, 10, 2, c.dataset.c); }); },
+
+  updateChaos(full) {
+    const sim = App.sim, o = App.state.simOpt;
+    if (!sim) {
+      this.right.innerHTML = `<h3>避難者が先に到着</h3>
+        <p>管理者が着いたとき、避難者はもう思い思いの場所を陣取っています。一人ずつ声をかけて、整理された区画にしていきましょう。</p>
+        <ol class="small howto"><li>▶スタートで、ばらばらに陣取った状態から始まります</li><li>人（場所）をクリックで選び、床の空いている所をクリックすると、そこへの移動をお願いします（R で向きを変更）</li><li>断られることもあります。同じ人に続けて頼むほど断られやすくなります</li><li>「🚧エリア確保」で通路や受付の場所をドラッグして押さえると、新しく来た人はそこに入りません</li><li>全員が来て整理できたら「区画割りを終了して採点」。理想の区画割りとの違いがスコアになります</li></ol>
+        <div class="legend">${Object.values(HH_TYPES).map((t) => `<span><canvas width="18" height="20" data-lg="${t.sprite}" data-c="${t.color}"></canvas>${t.short}</span>`).join('')}</div>`;
+      this.drawLegendIcons(this.right); return;
+    }
+    if (full || !this.right.querySelector('#chLive')) {
+      this.right.innerHTML = `<div id="chLive"></div>
+        <div class="tools3">
+          <button data-ct="select">👆 声かけ</button><button data-ct="reserve">🚧 エリア確保</button><button data-ct="unreserve">🧹 確保を解除</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="ghostChk"> 理想の区画を薄く表示（ヒント：点線の区画をクリックすると、その区画へ案内）</label>
+        <div id="chSel"></div><div id="chWait"></div>
+        <button id="chFinish" class="btn big">🏁 区画割りを終了して採点</button>
+        <canvas id="simChart" width="300" height="120"></canvas>
+        <div class="legend small"><span class="dot" style="background:#00e436"></span>避難所内 <span class="dot" style="background:#ff004d"></span>理想の通路上 <span class="dot" style="background:#ffa300"></span>入口待ち</div>
+        <div id="simResult"></div><h3>できごと</h3><ul id="simLog" class="log"></ul>`;
+      this.right.querySelectorAll('[data-ct]').forEach((b) => b.onclick = () => { Chaos.tool = b.dataset.ct; R.preview = null; this.updateSim(true); R.draw(); });
+      const g = this.right.querySelector('#ghostChk'); g.checked = !!o.ghost; g.onchange = () => { o.ghost = g.checked; Store.save(); R.draw(); };
+      this.right.querySelector('#chFinish').onclick = () => {
+        const left = sim.hhs.filter((h) => h.state === 'future').length;
+        const b = this.right.querySelector('#chFinish');
+        if (left && !b.dataset.armed) { b.dataset.armed = '1'; b.textContent = `⚠ まだ${left}世帯が未到着。もう一度押すと終了`; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = '🏁 区画割りを終了して採点'; } }, 3000); return; }
+        Chaos.finish(sim); Sim.pause();
+      };
+    }
+    this.right.querySelectorAll('[data-ct]').forEach((b) => b.classList.toggle('active', b.dataset.ct === Chaos.tool));
+    this.right.querySelector('#chFinish').style.display = sim.finished ? 'none' : '';
+    const E = sim.lastEval || {};
+    const arrived = U.sum(sim.hhs.filter((h) => h.state !== 'future'), (h) => h.persons);
+    const waiting = sim.hhs.filter((h) => h.state === 'waiting').length;
+    this.setHTML(this.right.querySelector('#chLive'), `<div class="kv big">
+      <span>到着</span><b>${arrived} / ${sim.totalPersons}人</b>
+      <span>入口で待機</span><b>${waiting}世帯</b>
+      <span>理想の通路上</span><b class="${E.aislePersons ? 'ngc' : 'okc'}">${E.aislePersons || 0}人</b>
+      <span>整理度（理想との一致）</span><b class="okc">${E.matchPct || 0}%</b>
+      <span>声かけ（承諾/拒否）</span><b>${sim.requests}（${sim.accepts}/${sim.refusals}）</b>
+      <span>手の空いたスタッフ</span><b>${sim.staff.filter((s) => !s.task).length} / ${sim.staff.length}人</b></div>`);
+    const hh = sim.hhs.find((h) => h.id === Chaos.selected);
+    let sel = '';
+    if (Chaos.tool === 'reserve') sel = '<p class="hint">床をドラッグして、通路・受付・要配慮者用などのエリアを確保します。新しく来た人は確保エリアに入りません。</p>';
+    else if (Chaos.tool === 'unreserve') sel = '<p class="hint">確保したエリアをクリックすると解除します。</p>';
+    else if (hh) {
+      const T = HH_TYPES[hh.t], pp = hh.spot ? (hh.spot.w * hh.spot.h) / hh.persons : 0;
+      const ease = hh.coop - 0.12 * hh.asked;
+      const stars = ease > 0.7 ? '★★★' : ease > 0.45 ? '★★☆' : '★☆☆';
+      const st = { waiting: '入口で待機中', walking: '移動中', inside: '場所を確保済み' }[hh.state] || hh.state;
+      sel = `<div class="selcard"><canvas width="18" height="20" data-lg="${T.sprite}" data-c="${T.color}"></canvas><div><b>${T.name}（${hh.persons}人）</b><small>${st}${hh.busy ? '・声かけ中…' : ''}${hh.cooldown > sim.t ? `・あと${hh.cooldown - sim.t}分は声をかけにくい` : ''}</small></div></div>
+        <div class="kv">${hh.spot && hh.state !== 'waiting' ? `<span>1人あたり</span><b class="${pp >= 3.5 ? 'okc' : ''}">${U.f(pp, 1)}㎡</b>` : ''}<span>話しやすさ</span><b>${stars}</b><span>声かけ回数</span><b>${hh.asked + hh.accepted}回</b>${sim.finished ? `<span>理想との一致</span><b>${Math.round((hh.match || 0) * 100)}%</b>` : ''}</div>
+        <p class="hint">${hh.state === 'waiting' ? '床の空いている所をクリックすると、そこへ案内します。' : '床の空いている所をクリックすると、そこへの移動をお願いします（R で向きを変更、Esc で選択解除）。'}${T.desc ? '<br>' + U.esc(T.desc) : ''}</p>
+        <div class="row">${hh.state === 'inside' ? '<button class="btn" id="chShrink">↘ 詰めてもらう</button>' : ''}<button class="btn" id="chDesel">選択を解除</button></div>`;
+    } else sel = '<p class="hint">人（場所）をクリックして選びましょう。赤い「！」は断られた直後の人です。</p>';
+    if (this.setHTML(this.right.querySelector('#chSel'), sim.finished ? '' : sel)) {
+      this.drawLegendIcons(this.right);
+      const sb = this.right.querySelector('#chShrink'); if (sb) sb.onclick = () => { Chaos.shrink(sim, hh); this.updateSim(); R.draw(); };
+      const db = this.right.querySelector('#chDesel'); if (db) db.onclick = () => { Chaos.selected = null; R.preview = null; this.updateSim(true); R.draw(); };
+    }
+    const wl = sim.hhs.filter((h) => h.state === 'waiting');
+    if (this.setHTML(this.right.querySelector('#chWait'), wl.length && !sim.finished ? `<h3>入口で待っている世帯（クリックで選択）</h3><div class="cards">${wl.slice(0, 24).map((h) => `<button class="hhcard ${h.id === Chaos.selected ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>` : '')) {
+      this.drawLegendIcons(this.right);
+      this.right.querySelectorAll('#chWait .hhcard').forEach((b) => b.onclick = () => { Chaos.selected = b.dataset.h; Chaos.tool = 'select'; this.updateSim(true); R.draw(); });
+    }
+    Sim.chart(this.right.querySelector('#simChart'), sim.series);
+    this.setHTML(this.right.querySelector('#simLog'), sim.log.slice(0, 40).map((l) => `<li class="${l.kind}"><b>${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(l.t % 60).padStart(2, '0')}</b> ${U.esc(l.msg)}</li>`).join(''));
+    const rs = this.right.querySelector('#simResult');
+    if (App.simResult && App.simResult.kind === 'chaos') {
+      const S = App.simResult;
+      if (this.setHTML(rs, `<h3>採点結果（理想の区画割りとの比較）</h3>${this.scoreBlock(S.total, S.grade, S.sc)}
+        <p class="small">理想の区画割りを薄く重ねて表示しています。枠の色：<span class="okc">緑＝理想どおり</span>／<span class="warn">黄＝一部ずれ</span>／<span class="ngc">赤＝大きくずれ</span></p>
+        <div class="kv"><span>整理度</span><b>${S.matchPct}%</b><span>理想の通路の空き</span><b>${S.aisleFreePct}%</b><span>声かけ</span><b>${S.requests}回（承諾${S.accepts}・拒否${S.refusals}）</b><span>経過時間</span><b>${S.minutes}分</b></div>
+        ${S.tips.length ? `<ul class="tips">${S.tips.map((t) => `<li>${U.esc(t)}</li>`).join('')}</ul>` : ''}
+        <div class="row"><button class="btn" id="toReport">📄 報告書へ</button><button class="btn" id="again">↺ もう一度</button></div>`)) {
+        rs.querySelector('#toReport').onclick = () => this.setMode('report');
+        rs.querySelector('#again').onclick = () => Sim.reset();
+      }
+    } else this.setHTML(rs, '');
+  },
+
   updateSim(full) {
     if (App.mode !== 'sim') return;
+    if (App.sim ? App.sim.kind === 'chaos' : App.state.simOpt.scenario === 'evacueesFirst') { this.updateChaos(full); return; }
     const sim = App.sim;
     if (!sim) {
       const units = App.state.items.filter((i) => i.type === 'unit').length;
       this.right.innerHTML = `<h3>運営シミュレーション</h3>
         <p>避難所の管理者になって、押し寄せる避難者を受け入れよう。</p>
-        <ol class="small howto"><li>左でシナリオと人数を決める</li><li>▶スタート</li><li>おまかせ割当をオフにすると、待っている人をクリック→空いている区画をクリックで案内できます</li><li>オレンジ色の人は勝手に場所を取った人。クリックするとスタッフが声かけに行きます</li></ol>
+        <ol class="small howto"><li>左でシナリオと人数を決める</li><li>▶スタート</li><li>おまかせ割当をオフにすると、待っている人をクリック→空いている区画をクリックで案内できます</li><li>区画にいる人や通路にいる人を選んで空いている区画をクリックすると、スタッフが移動をお願いしに行きます（断られることもあります）</li><li>待っている人は入口の外に並びます。30分以上は橙、60分以上は赤の印</li></ol>
         <p class="${units ? 'okc' : 'warn'} small">居住区画：${units} 区画${units ? '' : '（②で区画割りをしてください）'}</p>
         <div class="legend">${Object.values(HH_TYPES).map((t) => `<span><canvas width="18" height="20" data-lg="${t.sprite}" data-c="${t.color}"></canvas>${t.short}</span>`).join('')}</div>`;
       this.right.querySelectorAll('canvas[data-lg]').forEach((c) => { const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; R.sprite(ctx, c.dataset.lg, 9, 10, 2, c.dataset.c); });
@@ -387,14 +482,24 @@ const UI = {
       </div>`;
     Sim.chart(this.right.querySelector('#simChart'), sim.series);
     const wc = this.right.querySelector('#waitCards');
-    if (!App.state.simOpt.autoAssign && sim.waitAssign.length) {
-      wc.innerHTML = `<h3>案内を待っている世帯（クリック→区画をクリック）</h3><div class="cards">${sim.waitAssign.slice(0, 24).map((h) => `<button class="hhcard ${h.id === Sim.selectedHH ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>
-        ${Sim.selectedHH ? '<div class="row"><button class="btn" id="ovA">通路で受入</button><button class="btn" id="ovR">他の避難所へ</button></div>' : ''}`;
-      wc.querySelectorAll('canvas[data-lg]').forEach((c) => { const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false; R.sprite(ctx, c.dataset.lg, 9, 10, 2, c.dataset.c); });
-      wc.querySelectorAll('.hhcard').forEach((b) => b.onclick = () => { Sim.selectedHH = Sim.selectedHH === b.dataset.h ? null : b.dataset.h; this.updateSim(true); R.draw(); });
-      const sel = sim.hhs.find((h) => h.id === Sim.selectedHH);
-      if (sel) { wc.querySelector('#ovA').onclick = () => { Sim.overflow(sim, sel, 'aisle'); Sim.selectedHH = null; this.updateSim(true); }; wc.querySelector('#ovR').onclick = () => { Sim.overflow(sim, sel, 'redirect'); Sim.selectedHH = null; this.updateSim(true); }; }
-    } else wc.innerHTML = '';
+    const selP = sim.hhs.find((h) => h.id === Sim.selectedHH && h.state !== 'wait');
+    if (selP) {
+      const T = HH_TYPES[selP.t];
+      if (this.setHTML(wc, `<div class="selcard"><canvas width="18" height="20" data-lg="${T.sprite}" data-c="${T.color}"></canvas><div><b>${T.name}（${selP.persons}人）</b><small>${selP.state === 'aisle' ? '通路で過ごしています' : '区画にいます'}${selP.busyTask ? '・声かけ中…' : ''}${selP.cooldown > sim.t ? `・あと${selP.cooldown - sim.t}分は声をかけにくい` : ''}</small></div></div>
+        <p class="hint">移動先の空いている区画をクリックすると、スタッフが移動をお願いしに行きます（緑枠＝属性に合う区画、黄枠＝合わないが入れる区画）。断られることもあります。</p>
+        <div class="row"><button class="btn" id="desel">選択を解除</button></div>`)) {
+        this.drawLegendIcons(wc);
+        wc.querySelector('#desel').onclick = () => { Sim.selectedHH = null; this.updateSim(true); R.draw(); };
+      }
+    } else if (sim.waitAssign.length && (!App.state.simOpt.autoAssign)) {
+      if (this.setHTML(wc, `<h3>案内を待っている世帯（クリック→区画をクリック）</h3><div class="cards">${sim.waitAssign.slice(0, 24).map((h) => `<button class="hhcard ${h.id === Sim.selectedHH ? 'active' : ''}" data-h="${h.id}"><canvas width="18" height="20" data-lg="${HH_TYPES[h.t].sprite}" data-c="${HH_TYPES[h.t].color}"></canvas><span>${HH_TYPES[h.t].short}${h.persons}人<small>${sim.t - h.waitSince}分待ち</small></span></button>`).join('')}</div>
+        ${Sim.selectedHH ? '<div class="row"><button class="btn" id="ovA">通路で受入</button><button class="btn" id="ovR">他の避難所へ</button></div>' : ''}`)) {
+        this.drawLegendIcons(wc);
+        wc.querySelectorAll('.hhcard').forEach((b) => b.onclick = () => { Sim.selectedHH = Sim.selectedHH === b.dataset.h ? null : b.dataset.h; this.updateSim(true); R.draw(); });
+        const sel = sim.hhs.find((h) => h.id === Sim.selectedHH);
+        if (sel && wc.querySelector('#ovA')) { wc.querySelector('#ovA').onclick = () => { Sim.overflow(sim, sel, 'aisle'); Sim.selectedHH = null; this.updateSim(true); }; wc.querySelector('#ovR').onclick = () => { Sim.overflow(sim, sel, 'redirect'); Sim.selectedHH = null; this.updateSim(true); }; }
+      }
+    } else this.setHTML(wc, '<p class="hint">区画にいる人や通路にいる人をクリックで選び、空いている区画をクリックすると「誰を・どこへ」移動してもらうかを指示できます。</p>');
     this.right.querySelector('#simLog').innerHTML = sim.log.slice(0, 40).map((l) => `<li class="${l.kind}"><b>${String(Math.floor(l.t / 60)).padStart(2, '0')}:${String(l.t % 60).padStart(2, '0')}</b> ${U.esc(l.msg)}</li>`).join('');
     const rs = this.right.querySelector('#simResult');
     if (App.simResult) {
@@ -440,7 +545,14 @@ const Editor = {
     cv.addEventListener('touchend', (e) => { this.up(this.lastPos || { px: 0, py: 0 }, e); });
     window.addEventListener('keydown', (e) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-      if (App.mode !== 'setup' && App.mode !== 'plan') { if (e.key === ' ' && App.mode === 'sim') { e.preventDefault(); Sim.running ? Sim.pause() : Sim.start(); } return; }
+      if (App.mode !== 'setup' && App.mode !== 'plan') {
+        if (e.key === ' ' && App.mode === 'sim') { e.preventDefault(); Sim.running ? Sim.pause() : Sim.start(); }
+        if (App.mode === 'sim' && App.sim && App.sim.kind === 'chaos') {
+          if (e.key === 'r' || e.key === 'R') { Chaos.rot = !Chaos.rot; if (this.lastPos) Chaos.onHover(R.toM(this.lastPos.px, this.lastPos.py)); R.draw(); }
+          if (e.key === 'Escape') { Chaos.selected = null; R.preview = null; R.draw(); UI.updateSim(true); }
+        }
+        return;
+      }
       const it = App.state.items.find((i) => i.id === App.selectedId);
       if ((e.key === 'Delete' || e.key === 'Backspace') && it) { e.preventDefault(); this.removeSelected(); }
       if ((e.key === 'r' || e.key === 'R') && it) this.rotate(it);
@@ -455,7 +567,10 @@ const Editor = {
   down(p, e) {
     this.lastPos = p;
     const m = R.toM(p.px, p.py);
-    if (App.mode === 'sim') { Sim.onClick(m); return; }
+    if (App.mode === 'sim') {
+      if (App.sim && App.sim.kind === 'chaos' && Chaos.tool === 'reserve' && !App.sim.finished) { this.drag = { mode: 'simReserve', start: { x: U.snap(m.x), y: U.snap(m.y) } }; return; }
+      Sim.onClick(m); return;
+    }
     if (App.mode === 'report') return;
     const st = App.state, V = st.venue;
     if (App.tool === 'place') {
@@ -489,6 +604,7 @@ const Editor = {
     const m = R.toM(p.px, p.py);
     const V = App.state.venue;
     if (m.x >= 0 && m.y >= 0 && m.x <= V.w && m.y <= V.h) document.getElementById('coords').textContent = `x ${U.f(m.x, 1)} m, y ${U.f(m.y, 1)} m`;
+    if (!this.drag && App.mode === 'sim') { if (App.sim && App.sim.kind === 'chaos') { Chaos.onHover(m); if (!Sim.running) R.draw(); } return; }
     if (!this.drag) {
       if (App.tool === 'place') { const c = CATALOG[App.placeType]; R.preview = { x: U.snap(m.x - c.w / 2), y: U.snap(m.y - c.h / 2), w: c.w, h: c.h }; R.draw(); }
       return;
@@ -499,7 +615,7 @@ const Editor = {
       it.y = U.snap(U.clamp(d.orig.y + m.y - d.start.y, -it.h / 2, V.h - it.h / 2)); d.moved = true;
     } else if (d.mode === 'resize' && it) {
       it.w = Math.max(0.3, U.snap(d.orig.w + m.x - d.start.x)); it.h = Math.max(0.3, U.snap(d.orig.h + m.y - d.start.y));
-    } else if (d.mode === 'draw') {
+    } else if (d.mode === 'draw' || d.mode === 'simReserve') {
       const a = d.start, b = { x: U.snap(U.clamp(m.x, 0, V.w)), y: U.snap(U.clamp(m.y, 0, V.h)) };
       R.preview = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
     }
@@ -507,6 +623,7 @@ const Editor = {
   },
   up() {
     const d = this.drag; this.drag = null; if (!d) return;
+    if (d.mode === 'simReserve') { Chaos.addReserve(R.preview); R.preview = null; R.draw(); UI.updateSim(true); return; }
     if (d.mode === 'draw' && R.preview) {
       const r = R.preview; R.preview = null;
       if (r.w >= 0.3 && r.h >= 0.3) {
